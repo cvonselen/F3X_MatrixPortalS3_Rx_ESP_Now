@@ -81,7 +81,7 @@ const char *getPilotName(int id)
 }
 
 // ESP-NOW receive callback: parses the JSON packet and redraws the display
-void OnDataRecv(uint8_t *mac, uint8_t *incomingData, uint8_t len)
+void OnDataRecv(const esp_now_recv_info_t *info, const uint8_t *incomingData, int len)
 {
 
   digitalWrite(LED_BUILTIN, HIGH); // Activity indicator; cleared at the end of the "time" handler
@@ -547,7 +547,7 @@ void setup()
   }
 
   // Register the receive callback (registered even if init failed)
-  esp_now_register_recv_cb(esp_now_recv_cb_t(OnDataRecv));
+  esp_now_register_recv_cb(OnDataRecv);
 }
 
 void loop()

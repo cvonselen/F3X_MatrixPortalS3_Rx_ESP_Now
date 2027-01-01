@@ -238,6 +238,9 @@ void protocolTick()
     haveDrawn = true;
   }
 
+  // Announcement: the task name scrolls continuously, independently of the redraw
+  announceTick();
+
   // In prep the roster scrolls continuously, independently of the once-a-second redraw
   if (prep)
   {

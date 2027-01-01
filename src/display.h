@@ -22,6 +22,9 @@ void displayBegin();
 // Draws round/group/flight, task name, section label and countdown
 void drawTime(const TimeInfo &t);
 
+// Advances the scrolling task name of the Announcement section; does nothing in other sections
+void announceTick();
+
 // Starts the pilot roster: stores the names (copied), lays them out three per column and
 // starts scrolling right to left. If label is not null it is drawn in the section-label
 // area. Call rosterTick() to animate it.

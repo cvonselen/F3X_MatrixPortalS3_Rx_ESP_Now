@@ -26,6 +26,7 @@ struct Region
 static Region REGION_TIME(160, 46, 0, 18);  // Time / pilot roster block
 static Region REGION_TYPE(56, 17, 0, 0);    // Section label (Work, Prep, ...)
 static Region REGION_GROUP(104, 17, 56, 0); // Round/group/flight and task name
+static Region REGION_TOP(160, 17, 0, 0);    // Whole top row (Announcement: scrolling task name)
 
 // Font, size and position of a piece of text within a Region.
 // font == nullptr selects the built-in font, whose (x,y) is the text's top-left;
@@ -38,11 +39,17 @@ struct TextStyle
 };
 
 static const TextStyle STYLE_SPLASH = {&FreeSansBold18pt7b, 1, 8, 30};
+// Announcement: "R3 GA", centred horizontally. The R and G labels use the label-size font, the
+// round and group values the Consolas countdown font; all share the baseline (bottom aligned).
+static const TextStyle STYLE_ANNOUNCE_LABEL = {&FreeSansBold18pt7b, 1, 0, 43};
+static const TextStyle STYLE_ANNOUNCE_VALUE = {&consolab32pt7b, 1, 0, 43};
+static const int ANNOUNCE_PAIR_GAP = 8; // Blank pixels between the round and group pairs
 // Countdown digits, each pair 2 x 35 px = 70 wide. MM and SS are positioned separately;
 // the colon (CLOCK_LAYOUT.colonX) should sit midway between the end of MM and the start of SS.
 static const TextStyle STYLE_CLOCK_MM = {&consolab32pt7b, 1, 5, 43};  // Spans x=5..75
 static const TextStyle STYLE_CLOCK_SS = {&consolab32pt7b, 1, 85, 43}; // Spans x=85..155
 static const TextStyle STYLE_LABEL = {&FreeSansBold9pt7b, 1, 1, 14};
+static const TextStyle STYLE_ANNOUNCE_TASK = {&FreeSansBold9pt7b, 1, 1, 12}; // Label font, 2 px higher
 static const TextStyle STYLE_GROUP_LINE1 = {nullptr, 1, 0, 1};
 static const TextStyle STYLE_GROUP_LINE2 = {nullptr, 1, 0, 9};
 static const TextStyle STYLE_FLIGHT = {&FreeSansBold9pt7b, 1, 10, 13};
@@ -96,8 +103,9 @@ struct SectionStyle
   Rgb labelColour;
   const char *splash; // nullptr: draw the countdown; otherwise draw this text instead
   Rgb bodyColour;
-  bool prepLayout;    // Pilot roster in the main block; label alternates with a small timer
-  bool flightNumber;  // Flights after the first: show "Flight n" continuously at top right
+  bool prepLayout;     // Pilot roster in the main block; label alternates with a small timer
+  bool flightNumber;   // Flights after the first: show "Flight n" continuously at top right
+  bool announceLayout; // Round and group in large letters in the main block
 };
 
 static const char *SC_WAITING = "WA";
@@ -110,7 +118,7 @@ static const SectionStyle SECTIONS[] = {
     {"NF", LabelKind::Text, "NoFly", {15, 0, 0}, nullptr, {15, 0, 0}, false, true},
     {"PT", LabelKind::Text, "Prep", {0, 15, 15}, nullptr, {0, 15, 15}, true},
     {"WA", LabelKind::Text, "Wait ", WHITE, nullptr, {15, 0, 15}},
-    {"AN", LabelKind::Text, "Speak", WHITE, "Superfly", WHITE},
+    {"AN", LabelKind::Text, "Speak", WHITE, nullptr, WHITE, false, false, true},
     {"TT", LabelKind::Text, "Test", {15, 15, 7}, nullptr, {15, 15, 7}},
     {"TD", LabelKind::TimeOfDay, nullptr, WHITE, "Superfly", WHITE},
 };
@@ -227,6 +235,34 @@ static void drawSplash(const char *text, const Rgb &c)
   flush(REGION_TIME);
 }
 
+// Round and group centred in the time block: label letter, then its value, for each
+static void drawRoundGroup(const TimeInfo &t, const Rgb &c)
+{
+  const char *parts[4] = {"R", t.round, "G", t.group};
+  const TextStyle *styles[4] = {&STYLE_ANNOUNCE_LABEL, &STYLE_ANNOUNCE_VALUE, &STYLE_ANNOUNCE_LABEL, &STYLE_ANNOUNCE_VALUE};
+
+  int16_t total = ANNOUNCE_PAIR_GAP;
+  for (int i = 0; i < 4; i++)
+  {
+    total += steadyWidth(*styles[i], parts[i]);
+  }
+
+  int16_t x = (REGION_TIME.canvas.width() - total) / 2;
+  clearRegion(REGION_TIME);
+  REGION_TIME.canvas.setTextWrap(false);
+  for (int i = 0; i < 4; i++)
+  {
+    drawText(REGION_TIME, *styles[i], c, parts[i], x);
+    x += steadyWidth(*styles[i], parts[i]);
+    if (i == 1)
+    {
+      x += ANNOUNCE_PAIR_GAP;
+    }
+  }
+  REGION_TIME.canvas.setTextWrap(true);
+  flush(REGION_TIME);
+}
+
 // Countdown digits with the colon drawn as two dots
 static void drawClock(const char *timeStr, const Rgb &c)
 {
@@ -250,6 +286,72 @@ static void drawLabel(const char *text, const Rgb &c)
 static void clearLabel()
 {
   clearAndFlush(REGION_TYPE);
+}
+
+// Announcement: the task name scrolls right to left across the whole top row, in the label font.
+// Two copies are drawn so the text wraps around seamlessly.
+static const int ANNOUNCE_GAP = 40;                  // Blank pixels before the text repeats
+static const uint32_t ANNOUNCE_SCROLL_PX_PER_S = 40; // Scroll speed
+static bool announceActive = false;
+static char announceText[50];
+static int announcePeriod = 1; // Text width plus gap; one full scroll
+static uint32_t announceStartMs = 0;
+static int announceLastShift = -1;
+
+static int announceShift()
+{
+  return (int)(((uint64_t)(millis() - announceStartMs) * ANNOUNCE_SCROLL_PX_PER_S / 1000) % (uint64_t)announcePeriod);
+}
+
+static void drawAnnounceFrame(int shift)
+{
+  GFXcanvas16 &cv = REGION_TOP.canvas;
+
+  clearRegion(REGION_TOP);
+  cv.setTextWrap(false); // Otherwise text past the right edge wraps to the next line
+  for (int copy = 0; copy < 2; copy++)
+  {
+    drawText(REGION_TOP, STYLE_ANNOUNCE_TASK, WHITE, announceText, copy * announcePeriod - shift);
+  }
+  cv.setTextWrap(true);
+  flush(REGION_TOP);
+}
+
+// Starts (or, if the task text is unchanged, keeps) the scroll and draws the current frame
+static void drawAnnounceTop(const char *task)
+{
+  GFXcanvas16 &cv = REGION_TOP.canvas;
+
+  if (!announceActive || strcmp(task, announceText) != 0)
+  {
+    strlcpy(announceText, task, sizeof(announceText));
+    int16_t x1, y1;
+    uint16_t w, h;
+    cv.setTextWrap(false); // getTextBounds also wraps at the canvas width
+    cv.setFont(STYLE_ANNOUNCE_TASK.font);
+    cv.setTextSize(STYLE_ANNOUNCE_TASK.size);
+    cv.getTextBounds(announceText, 0, 0, &x1, &y1, &w, &h);
+    cv.setTextWrap(true);
+    announcePeriod = STYLE_ANNOUNCE_TASK.x + x1 + (int)w + ANNOUNCE_GAP;
+    announceStartMs = millis();
+    announceActive = true;
+  }
+  announceLastShift = announceShift();
+  drawAnnounceFrame(announceLastShift);
+}
+
+void announceTick()
+{
+  if (!announceActive)
+  {
+    return;
+  }
+  int shift = announceShift();
+  if (shift != announceLastShift)
+  {
+    announceLastShift = shift;
+    drawAnnounceFrame(shift);
+  }
 }
 
 static void redrawRoster(); // Defined with the roster code below
@@ -279,7 +381,11 @@ static void drawSection(const TimeInfo &t)
 {
   const SectionStyle *style = findSectionStyle(t);
 
-  if (style->prepLayout)
+  if (style->announceLayout)
+  {
+    // The top row is the scrolling task name, drawn by drawAnnounceTop()
+  }
+  else if (style->prepLayout)
   {
     drawPrepLabel(t, *style);
   }
@@ -302,6 +408,10 @@ static void drawSection(const TimeInfo &t)
   if (style->prepLayout)
   {
     redrawRoster();
+  }
+  else if (style->announceLayout)
+  {
+    drawRoundGroup(t, style->bodyColour);
   }
   else if (style->splash != nullptr)
   {
@@ -405,19 +515,27 @@ void displayBegin()
 
 void drawTime(const TimeInfo &t)
 {
-  drawGroupTask(t);
+  if (findSectionStyle(t)->announceLayout)
+  {
+    drawAnnounceTop(t.task);
+  }
+  else
+  {
+    announceActive = false;
+    drawGroupTask(t);
+  }
   drawSection(t);
 }
 
 // Roster state. Names are copied because the pilot store can change while scrolling.
 static char rosterNames[ROSTER_MAX][ROSTER_NAME_LEN];
 static int rosterCount = 0;
-static int16_t rosterColX[(ROSTER_MAX + ROSTER_ROWS - 1) / ROSTER_ROWS]; // Column left edge in the strip
+static int16_t rosterColX[(ROSTER_MAX + ROSTER_ROWS - 1) / ROSTER_ROWS];   // Column left edge in the strip
 static int16_t rosterColEnd[(ROSTER_MAX + ROSTER_ROWS - 1) / ROSTER_ROWS]; // Column right edge in the strip
-static int rosterPeriod = 1; // Strip length in pixels; one full scroll
-static bool rosterLoaded = false; // A roster has been received
+static int rosterPeriod = 1;                                               // Strip length in pixels; one full scroll
+static bool rosterLoaded = false;                                          // A roster has been received
 static uint32_t rosterStartMs = 0;
-static int rosterLastShift = -1;  // Shift of the frame last drawn
+static int rosterLastShift = -1; // Shift of the frame last drawn
 
 // Draws the strip shifted left by shift pixels (0 <= shift < rosterPeriod),
 // with a second copy following so the list wraps around seamlessly

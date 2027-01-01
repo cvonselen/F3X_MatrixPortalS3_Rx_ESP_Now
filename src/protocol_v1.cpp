@@ -12,20 +12,31 @@ static uint32_t rosterHoldUntil = 0;
 // Copies the fields of a v1 "time" packet into t
 static void parseTime(JsonObject d, TimeInfo &t)
 {
-  strcpy(t.timeOfDay, d["time_s"] | "");
+  memset(&t, 0, sizeof(t));
+  strlcpy(t.timeOfDay, d["time_s"] | "", sizeof(t.timeOfDay));
   snprintf(t.round, sizeof(t.round), "%d", d["r_num"] | 0);
-  strcpy(t.group, d["g_let"] | "");
+  strlcpy(t.group, d["g_let"] | "", sizeof(t.group));
   snprintf(t.flight, sizeof(t.flight), "%d", d["f_num"] | 0);
-  strcpy(t.sect, d["sect"] | "");
-  strcpy(t.task, d["task_name"] | "");
-  // Drop the fixed 13-character prefix from the task name
-  memmove(t.task, t.task + 13, strlen(t.task + 13) + 1);
+  strlcpy(t.sect, d["sect"] | "", sizeof(t.sect));
+  strlcpy(t.task, d["task_name"] | "", sizeof(t.task));
+  // Drop the fixed 13-character prefix from the task name (shorter names have no prefix and are kept)
+  const size_t TASK_PREFIX_LEN = 13;
+  if (strlen(t.task) >= TASK_PREFIX_LEN)
+  {
+    memmove(t.task, t.task + TASK_PREFIX_LEN, strlen(t.task + TASK_PREFIX_LEN) + 1);
+  }
   // Convert "MM:SS" to "MMSS" (the colon is drawn separately as two dots)
-  t.timeStr[0] = t.timeOfDay[0];
-  t.timeStr[1] = t.timeOfDay[1];
-  t.timeStr[2] = t.timeOfDay[3];
-  t.timeStr[3] = t.timeOfDay[4];
-  t.timeStr[4] = '\0';
+  if (strlen(t.timeOfDay) >= 5)
+  {
+    t.timeStr[0] = t.timeOfDay[0];
+    t.timeStr[1] = t.timeOfDay[1];
+    t.timeStr[2] = t.timeOfDay[3];
+    t.timeStr[3] = t.timeOfDay[4];
+  }
+  else
+  {
+    strlcpy(t.timeStr, "0000", sizeof(t.timeStr));
+  }
 }
 
 // Looks up the names for a p_list array, echoes them to Serial and draws them

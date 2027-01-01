@@ -7,9 +7,9 @@ struct TimeInfo
 {
   char timeOfDay[7]; // "HH:MM" or "MM:SS" exactly as sent
   char timeStr[5];   // "MMSS": timeOfDay without the colon
-  char round[2];
-  char group[2];
-  char flight[2];
+  char round[4];
+  char group[4];
+  char flight[4];
   char sect[30];
   char task[50];
 };

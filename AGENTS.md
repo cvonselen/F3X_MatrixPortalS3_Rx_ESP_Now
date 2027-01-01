@@ -13,7 +13,7 @@ Arduino/PlatformIO firmware for an Adafruit MatrixPortal ESP32-S3 driving a 5x2 
 - [main.cpp](src/main.cpp): `setup()` and a `loop()` that drains the packet queue.
 - [config.h](src/config.h): pin map, panel geometry, ESP-NOW channel.
 - [espnow_rx.cpp](src/espnow_rx.cpp): Wi-Fi/ESP-NOW init. The receive callback (IDF5 signature) only copies the packet into a queue; all parsing and drawing happens in `loop()`.
-- [protocol_v1.cpp](src/protocol_v1.cpp): JSON envelope `{"t": type, "d": data}` handling for **v1** (`p_def`, `p_list`, `time`). Replace this module for v2, specified in [ESPNOW_V2_PROTOCOL.md](ESPNOW_V2_PROTOCOL.md) (compact keys, `sc` section codes, receiver self-clocked countdown from `rm`, `p_defs` batches). Follow that document rather than restating it.
+- [protocol_v2.cpp](src/protocol_v2.cpp): JSON envelope `{"t": type, "d": data}` handling for **v2** (`time`, `p_defs`, `p_list`), specified in [ESPNOW_V2_PROTOCOL.md](ESPNOW_V2_PROTOCOL.md). `time` packets only re-anchor a clock; `protocolTick()` (called every `loop()`) computes the countdown from `rm` and redraws when the `TimeInfo` changes. Follow that document rather than restating it.
 - [pilots.cpp](src/pilots.cpp): bounded pilot store, upsert by id.
 - [display.cpp](src/display.cpp): panel setup and all drawing. Three off-screen `GFXcanvas16` buffers (time 160x46, type 56x17, group/task 104x17) are blitted at fixed offsets: type (0,0), group/task (56,0), time/roster (0,18). Section rendering is table-driven.
 - Colours use `color444(r,g,b)` with 0-15 per channel.
@@ -21,9 +21,9 @@ Arduino/PlatformIO firmware for an Adafruit MatrixPortal ESP32-S3 driving a 5x2 
 ## Pitfalls
 
 - Never do slow work (drawing, JSON, delays) in the ESP-NOW callback; it runs in the Wi-Fi task. The 25 s roster hold is a timestamp that makes `time` packets be skipped, not a `delay()`.
-- A v2 self-clocked design should keep the callback copy-only; packets can reach 235 bytes, so queue slots must be at least 251 bytes.
-- The `time_s` colon is drawn as two `fillCircle` dots at (80,14) and (80,31) with `setTextSize(2)` and cursor (-5,44); the 4-digit string has no colon. Keep these coordinates when changing the layout.
-- The v1 task name carries a fixed 13-character prefix that is stripped in `parseTime`.
+- Keep the callback copy-only (it also stamps `millis()` for the clock anchor); packets can reach 235 bytes, so queue slots must be at least 251 bytes.
+- The countdown colon is drawn as two `fillCircle` dots at (80,14) and (80,31) with `setTextSize(2)` and cursor (-5,44); the 4-digit `timeStr` has no colon. Keep these coordinates when changing the layout.
+- `TimeInfo` must be `memset` to zero before filling: `protocolTick()` compares instances with `memcmp` to decide whether to redraw.
 - The callback signature is `(const esp_now_recv_info_t*, const uint8_t*, int)` (IDF5, espressif32 9.0.0).
 
 ## Conventions

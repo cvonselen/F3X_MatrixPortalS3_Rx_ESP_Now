@@ -1,7 +1,7 @@
 #include <Arduino.h>
 #include "display.h"
 #include "espnow_rx.h"
-#include "protocol_v1.h"
+#include "protocol_v2.h"
 
 void setup()
 {
@@ -15,11 +15,11 @@ void loop()
 {
   uint32_t rxMs;
   const char *packet = espnowRxPeek(rxMs);
-  if (packet == nullptr)
+  if (packet != nullptr)
   {
-    return;
+    protocolProcess(packet, rxMs);
+    espnowRxPop();
   }
 
-  protocolProcess(packet, rxMs);
-  espnowRxPop();
+  protocolTick();
 }

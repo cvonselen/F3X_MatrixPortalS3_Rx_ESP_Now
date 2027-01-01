@@ -2,15 +2,16 @@
 
 #include <Arduino.h>
 
-// Fields of a "time" packet, as used for drawing
+// What is shown for one "time" update, as used for drawing.
+// Must be zero-initialised (memset) so two instances can be compared with memcmp.
 struct TimeInfo
 {
-  char timeOfDay[7]; // "HH:MM" or "MM:SS" exactly as sent
-  char timeStr[5];   // "MMSS": timeOfDay without the colon
+  char timeOfDay[7]; // "HH:MM", time-of-day section only
+  char timeStr[5];   // "MMSS" countdown digits, no colon
   char round[4];
   char group[4];
   char flight[4];
-  char sect[30];
+  char sc[3];        // Section code: "PT", "WT", "TD", ...
   char task[50];
 };
 

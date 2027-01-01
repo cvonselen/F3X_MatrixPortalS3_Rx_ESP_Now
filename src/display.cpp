@@ -29,15 +29,14 @@ static const Rgb WHITE = {15, 15, 15};
 enum class LabelKind : uint8_t
 {
   Text,      // fixed text from SectionStyle::label
-  Clock,     // the time as "MM:SS"
-  TimeOfDay, // the time string exactly as sent
+  TimeOfDay, // the "HH:MM" string as sent
   None       // blank
 };
 
-// How one section type (the "sect" string) is drawn
+// How one section type (the "sc" code) is drawn
 struct SectionStyle
 {
-  const char *sect;
+  const char *sc;
   LabelKind labelKind;
   const char *label; // used when labelKind == Text
   Rgb labelColour;
@@ -45,38 +44,40 @@ struct SectionStyle
   Rgb bodyColour;
 };
 
-static const char *SECT_WAITING = "Waiting for next group";
+static const char *SC_WAITING = "WA";
+static const char *SC_TIME_OF_DAY = "TD";
 
 static const SectionStyle SECTIONS[] = {
-    {"Superfly", LabelKind::Clock, nullptr, {0, 0, 15}, "Superfly", {15, 15, 0}},
-    {"Landing Window", LabelKind::Text, "Land", {15, 15, 0}, nullptr, {15, 15, 0}},
-    {"Working Time", LabelKind::Text, "Work ", {0, 15, 0}, nullptr, {0, 15, 0}},
-    {"No Fly Time", LabelKind::Text, "NoFly", {15, 0, 0}, nullptr, {15, 0, 0}},
-    {"Preparation Time", LabelKind::Text, "Prep", {0, 15, 15}, nullptr, {0, 15, 15}},
-    {"Waiting for next group", LabelKind::Text, "Wait ", WHITE, nullptr, {15, 0, 15}},
-    {"Announcement in progress", LabelKind::Text, "Speak", WHITE, "Superfly", WHITE},
-    {"Test Flying Time", LabelKind::Text, "Test", {15, 15, 7}, nullptr, {15, 15, 7}},
-    {"Actual Time HH:MM", LabelKind::TimeOfDay, nullptr, WHITE, "Superfly", WHITE},
+    {"LT", LabelKind::Text, "Land", {15, 15, 0}, nullptr, {15, 15, 0}},
+    {"WT", LabelKind::Text, "Work ", {0, 15, 0}, nullptr, {0, 15, 0}},
+    {"NF", LabelKind::Text, "NoFly", {15, 0, 0}, nullptr, {15, 0, 0}},
+    {"PT", LabelKind::Text, "Prep", {0, 15, 15}, nullptr, {0, 15, 15}},
+    {"WA", LabelKind::Text, "Wait ", WHITE, nullptr, {15, 0, 15}},
+    {"AN", LabelKind::Text, "Speak", WHITE, "Superfly", WHITE},
+    {"TT", LabelKind::Text, "Test", {15, 15, 7}, nullptr, {15, 15, 7}},
+    {"TD", LabelKind::TimeOfDay, nullptr, WHITE, "Superfly", WHITE},
 };
 
-// "Waiting for next group" at 0000: no label, red countdown
+// "WA" (waiting for next group) at 0000: no label, red countdown
 static const SectionStyle WAITING_ZERO = {"", LabelKind::None, nullptr, WHITE, nullptr, {15, 0, 0}};
 
-// Returns nullptr for unknown sections (nothing is drawn)
+// Unknown codes (including "ST"): no label, white countdown
+static const SectionStyle UNKNOWN_SECTION = {"", LabelKind::None, nullptr, WHITE, nullptr, WHITE};
+
 static const SectionStyle *findSectionStyle(const TimeInfo &t)
 {
-  if (strcmp(t.sect, SECT_WAITING) == 0 && strcmp(t.timeStr, "0000") == 0)
+  if (strcmp(t.sc, SC_WAITING) == 0 && strcmp(t.timeStr, "0000") == 0)
   {
     return &WAITING_ZERO;
   }
   for (const SectionStyle &s : SECTIONS)
   {
-    if (strcmp(t.sect, s.sect) == 0)
+    if (strcmp(t.sc, s.sc) == 0)
     {
       return &s;
     }
   }
-  return nullptr;
+  return &UNKNOWN_SECTION;
 }
 
 static uint16_t colour(const Rgb &c)
@@ -136,20 +137,11 @@ static void clearLabel()
 static void drawSection(const TimeInfo &t)
 {
   const SectionStyle *style = findSectionStyle(t);
-  if (style == nullptr)
-  {
-    return;
-  }
 
-  char clockText[6];
   switch (style->labelKind)
   {
   case LabelKind::Text:
     drawLabel(style->label, style->labelColour);
-    break;
-  case LabelKind::Clock:
-    snprintf(clockText, sizeof(clockText), "%c%c:%c%c", t.timeStr[0], t.timeStr[1], t.timeStr[2], t.timeStr[3]);
-    drawLabel(clockText, style->labelColour);
     break;
   case LabelKind::TimeOfDay:
     drawLabel(t.timeOfDay, style->labelColour);
@@ -188,8 +180,8 @@ static void drawGroupTask(const TimeInfo &t)
 {
   char line1[40];
 
-  // Task "Superfly" (idle): blank
-  if (strcmp(t.task, "Superfly") == 0)
+  // Time of day (idle): blank
+  if (strcmp(t.sc, SC_TIME_OF_DAY) == 0)
   {
     canvas_group_task.fillScreen(0x0000);
     blit(canvas_group_task, 56, 0);

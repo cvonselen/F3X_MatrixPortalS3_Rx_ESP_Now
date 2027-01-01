@@ -111,8 +111,9 @@ static void handlePacket(const char *json)
   }
 }
 
-void protocolProcess(const char *json)
+void protocolProcess(const char *json, uint32_t rxMs)
 {
+  (void)rxMs; // v1 has no use for it
   digitalWrite(LED_BUILTIN, HIGH); // Activity indicator, on while a packet is processed
   handlePacket(json);
   digitalWrite(LED_BUILTIN, LOW);

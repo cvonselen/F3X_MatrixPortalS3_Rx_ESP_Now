@@ -9,6 +9,7 @@
 
 struct Packet
 {
+  uint32_t rxMs;             // millis() when the callback ran
   char data[PACKET_MAX + 1]; // NUL-terminated
 };
 
@@ -30,6 +31,7 @@ static void onDataRecv(const esp_now_recv_info_t *info, const uint8_t *incomingD
     return; // Queue full: drop the packet
   }
 
+  packetQueue[queueHead].rxMs = millis();
   memcpy(packetQueue[queueHead].data, incomingData, len);
   packetQueue[queueHead].data[len] = '\0';
   __sync_synchronize(); // Make the data visible before publishing the slot
@@ -68,12 +70,13 @@ void espnowRxBegin()
   esp_now_register_recv_cb(onDataRecv);
 }
 
-const char *espnowRxPeek()
+const char *espnowRxPeek(uint32_t &rxMs)
 {
   if (queueTail == queueHead)
   {
     return nullptr;
   }
+  rxMs = packetQueue[queueTail].rxMs;
   return packetQueue[queueTail].data;
 }
 

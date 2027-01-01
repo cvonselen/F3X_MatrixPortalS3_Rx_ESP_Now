@@ -13,12 +13,13 @@ void setup()
 
 void loop()
 {
-  const char *packet = espnowRxPeek();
+  uint32_t rxMs;
+  const char *packet = espnowRxPeek(rxMs);
   if (packet == nullptr)
   {
     return;
   }
 
-  protocolProcess(packet);
+  protocolProcess(packet, rxMs);
   espnowRxPop();
 }

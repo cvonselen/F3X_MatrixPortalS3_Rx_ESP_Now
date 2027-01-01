@@ -38,7 +38,24 @@
 
 HUB75_I2S_CFG::i2s_pins _pins = {R1_PIN, G1_PIN, B1_PIN, R2_PIN, G2_PIN, B2_PIN, A_PIN, B_PIN, C_PIN, D_PIN, E_PIN, LAT_PIN, OE_PIN, CLK_PIN};
 
-char rawSerialData[250] = "";
+// ESP-NOW callbacks run in the Wi-Fi task, so they only queue the raw packet.
+// loop() does the parsing and drawing.
+#define PACKET_MAX 250 // Longest JSON payload accepted (v2 packets reach 235 bytes)
+#define QUEUE_SIZE 16
+
+struct Packet
+{
+  char data[PACKET_MAX + 1]; // NUL-terminated
+};
+
+Packet packetQueue[QUEUE_SIZE];
+volatile uint8_t queueHead = 0; // Written only by the callback
+volatile uint8_t queueTail = 0; // Written only by loop()
+
+// How long the pilot roster stays on screen before time packets are drawn again
+#define ROSTER_HOLD_MS 25000
+bool rosterHold = false;
+uint32_t rosterHoldUntil = 0;
 
 struct Pilot
 {
@@ -372,19 +389,36 @@ void parseTime(JsonObject d, TimeInfo &t)
   t.timeStr[4] = '\0';
 }
 
-// ESP-NOW receive callback: parses the JSON packet and redraws the display
+// ESP-NOW receive callback: copies the packet into the queue and returns
 void OnDataRecv(const esp_now_recv_info_t *info, const uint8_t *incomingData, int len)
 {
+  if (len <= 0 || len > PACKET_MAX)
+  {
+    return;
+  }
 
+  uint8_t next = (queueHead + 1) % QUEUE_SIZE;
+  if (next == queueTail)
+  {
+    return; // Queue full: drop the packet
+  }
+
+  memcpy(packetQueue[queueHead].data, incomingData, len);
+  packetQueue[queueHead].data[len] = '\0';
+  __sync_synchronize(); // Make the data visible before publishing the slot
+  queueHead = next;
+}
+
+// Parses one JSON packet and updates the display
+void processPacket(const char *json)
+{
   digitalWrite(LED_BUILTIN, HIGH); // Activity indicator; cleared at the end of the "time" handler
-  memcpy(rawSerialData, incomingData, len);
-  rawSerialData[len] = '\0';
 
-  Serial.println(rawSerialData);
+  Serial.println(json);
 
   JsonDocument doc;
 
-  DeserializationError error = deserializeJson(doc, rawSerialData);
+  DeserializationError error = deserializeJson(doc, json);
 
   if (error)
   {
@@ -407,12 +441,19 @@ void OnDataRecv(const esp_now_recv_info_t *info, const uint8_t *incomingData, in
   if (strcmp(type, "p_list") == 0)
   {
     drawRoster(doc["d"].as<JsonArray>());
-    delay(25000);
+    rosterHold = true;
+    rosterHoldUntil = millis() + ROSTER_HOLD_MS;
   }
 
-  // time: parse fields, then draw group/task and section/time
+  // time: parse fields, then draw group/task and section/time (skipped while the roster is held)
   if (strcmp(type, "time") == 0)
   {
+    if (rosterHold && (int32_t)(millis() - rosterHoldUntil) < 0)
+    {
+      return;
+    }
+    rosterHold = false;
+
     TimeInfo t;
     parseTime(doc["d"].as<JsonObject>(), t);
 
@@ -484,4 +525,11 @@ void setup()
 
 void loop()
 {
+  if (queueTail == queueHead)
+  {
+    return;
+  }
+
+  processPacket(packetQueue[queueTail].data);
+  queueTail = (queueTail + 1) % QUEUE_SIZE;
 }

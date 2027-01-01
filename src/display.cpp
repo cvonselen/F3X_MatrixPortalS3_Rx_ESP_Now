@@ -39,7 +39,7 @@ struct SectionStyle
 {
   const char *sect;
   LabelKind labelKind;
-  const char *label;  // used when labelKind == Text
+  const char *label; // used when labelKind == Text
   Rgb labelColour;
   const char *splash; // nullptr: draw the countdown; otherwise draw this text instead
   Rgb bodyColour;

@@ -6,6 +6,7 @@ Arduino/PlatformIO firmware for an Adafruit MatrixPortal ESP32-S3 driving a 5x2 
 
 - Build: `pio run`. Upload: `pio run -t upload -e adafruit_matrixportal_esp32s3 --upload-port COM6`. Monitor: 19200 baud (set in [platformio.ini](platformio.ini)).
 - No tests exist (`test/` is empty). Verify by building, then by checking Serial output on hardware. Recent refactors were build-verified only.
+- Layout/font changes can be previewed in real time without the LED panel: `python sim/run.py [--port COM6] [--replay FILE] [--full-colour] [--scale N]` compiles the real [src/display.cpp](src/display.cpp) and [src/protocol_v2.cpp](src/protocol_v2.cpp) against fake HUB75/Arduino headers in `sim/shim` ([sim/sim_api.cpp](sim/sim_api.cpp)) and shows the 160x64 framebuffer as LED circles in a pygame window ([sim/live.py](sim/live.py)). Input is the packet lines (starting with `{`) the device echoes on Serial (COM6, 19200), so close the PlatformIO monitor first (the port can't be shared). `--replay sim/sample_packets.txt` feeds a file instead; `S` saves a PNG to `sim/out/`. Needs a host C++ compiler, or it installs `ziglang` into `sim/.venv`. Keep `display.cpp` free of hardware-only calls beyond what the shim provides.
 - `WIFI_BW_HT20` build flag and ESP-NOW channel 4 (`ESPNOW_CHANNEL`) must match the transmitter.
 
 ## Architecture (src/)

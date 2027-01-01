@@ -1,0 +1,26 @@
+# Sample packets for: python sim/run.py --replay sim/sample_packets.txt [--loop]
+# One JSON packet per line, as the device echoes them on Serial. "# wait N" pauses N seconds.
+# Each "time" packet re-anchors the self-running countdown, so one per state is enough.
+{"t":"time","d":{"sc":"TD","hm":"09:45"}}
+# wait 3
+{"t":"time","d":{"st":0,"rm":0,"run":false,"of":0,"nf":false,"sc":"AN","sl":30,"r":1,"g":"A","f":1,"tn":"Last Flight"}}
+# wait 3
+{"t":"p_defs","d":[{"id":1,"name":"A. Anderson"},{"id":2,"name":"B. Brown"},{"id":3,"name":"C. Chen"},{"id":4,"name":"D. Dubois"},{"id":5,"name":"E. Evans"}]}
+{"t":"p_defs","d":[{"id":6,"name":"F. Fischer"},{"id":7,"name":"G. Garcia"},{"id":8,"name":"H. Hansen"},{"id":9,"name":"I. Ito"},{"id":10,"name":"J. Jones"}]}
+{"t":"p_list","d":[1,2,3,4,5,6,7,8,9,10]}
+{"t":"time","d":{"st":300,"rm":299870,"run":true,"of":0,"nf":false,"sc":"PT","sl":300,"r":3,"g":"B","f":1,"tn":"Last Flight"}}
+# wait 8
+{"t":"time","d":{"st":30,"rm":30000,"run":true,"of":0,"nf":false,"sc":"TT","sl":60,"r":3,"g":"B","f":1,"tn":"Last Flight"}}
+# wait 4
+{"t":"time","d":{"st":20,"rm":20000,"run":true,"of":0,"nf":true,"sc":"NF","sl":30,"r":3,"g":"B","f":1,"tn":"Last Flight"}}
+# wait 4
+{"t":"time","d":{"st":600,"rm":599800,"run":true,"of":0,"nf":false,"sc":"WT","sl":600,"r":3,"g":"B","f":1,"tn":"Last Flight"}}
+# wait 4
+{"t":"time","d":{"st":300,"rm":300000,"run":true,"of":0,"nf":false,"sc":"WT","sl":600,"r":3,"g":"B","f":2,"tn":"Poker"}}
+# wait 12
+{"t":"time","d":{"st":72,"rm":72000,"run":false,"of":0,"nf":false,"sc":"WT","sl":600,"r":3,"g":"B","f":2,"tn":"Poker"}}
+# wait 3
+{"t":"time","d":{"st":30,"rm":30000,"run":true,"of":0,"nf":false,"sc":"LT","sl":30,"r":3,"g":"B","f":2,"tn":"Poker"}}
+# wait 4
+{"t":"time","d":{"st":20,"rm":20000,"run":true,"of":0,"nf":false,"sc":"WA","sl":60,"r":3,"g":"B","f":2,"tn":"Poker"}}
+# wait 4

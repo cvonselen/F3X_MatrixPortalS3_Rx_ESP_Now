@@ -11,9 +11,9 @@ struct TimeInfo
   char round[4];
   char group[4];
   char flight[4];
-  char sc[3];        // Section code: "PT", "WT", "TD", ...
+  char sc[3]; // Section code: "PT", "WT", "TD", ...
   char task[50];
-  bool hideClock;    // Paused: true during the "off" half of the flash, so the big clock is blank
+  bool hideClock; // Paused: true during the "off" half of the flash, so the big clock is blank
 };
 
 // Initialises the panel chain and shows the "Superfly" splash

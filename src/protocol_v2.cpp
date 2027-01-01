@@ -14,11 +14,11 @@ struct ClockState
   bool valid;
   bool running;
   char sc[3];
-  uint32_t anchorMs;  // millis() when the packet was received
-  int32_t anchorRm;   // Milliseconds left in the section at anchorMs
-  int32_t frozenSt;   // Seconds left, used while paused
-  int32_t offset;     // Seconds added to the countdown for display
-  char hm[6];         // "HH:MM", time-of-day section only
+  uint32_t anchorMs; // millis() when the packet was received
+  int32_t anchorRm;  // Milliseconds left in the section at anchorMs
+  int32_t frozenSt;  // Seconds left, used while paused
+  int32_t offset;    // Seconds added to the countdown for display
+  char hm[6];        // "HH:MM", time-of-day section only
   char round[4];
   char group[4];
   char flight[4];

@@ -39,13 +39,7 @@
 HUB75_I2S_CFG::i2s_pins _pins = {R1_PIN, G1_PIN, B1_PIN, R2_PIN, G2_PIN, B2_PIN, A_PIN, B_PIN, C_PIN, D_PIN, E_PIN, LAT_PIN, OE_PIN, CLK_PIN};
 
 char rawSerialData[250] = "";
-char time_s[5] = "";
-char r_num[2] = "";
-char g_let[2] = "";
-char f_num[2] = "";
-char sect[30] = "";
-char task_name[50] = "";
-char timepart[7] = "";
+
 struct Pilot
 {
   int id;
@@ -65,6 +59,18 @@ GFXcanvas16 canvas_time(160, 46);       // Time / pilot roster block at (0,18)
 GFXcanvas16 canvas_time_type(56, 17);   // Section label (Work, Prep, ...) at (0,0)
 GFXcanvas16 canvas_group_task(104, 17); // Round/group/flight and task name at (56,0)
 
+// Fields of a v1 "time" packet, as used for drawing
+struct TimeInfo
+{
+  char timeOfDay[7]; // "HH:MM" or "MM:SS" exactly as sent
+  char timeStr[5];   // "MMSS": timeOfDay without the colon
+  char round[2];
+  char group[2];
+  char flight[2];
+  char sect[30];
+  char task[50];
+};
+
 const char *getPilotName(int id)
 {
 
@@ -78,6 +84,265 @@ const char *getPilotName(int id)
   }
 
   return "Unknown";
+}
+
+// ---------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------
+
+struct Rgb
+{
+  uint8_t r, g, b; // 0-15 per channel, as used by color444()
+};
+
+const Rgb WHITE = {15, 15, 15};
+
+enum class LabelKind : uint8_t
+{
+  Text,      // fixed text from SectionStyle::label
+  Clock,     // the time as "MM:SS"
+  TimeOfDay, // the time string exactly as sent
+  None       // blank
+};
+
+// How one section type (the "sect" string) is drawn
+struct SectionStyle
+{
+  const char *sect;
+  LabelKind labelKind;
+  const char *label;   // used when labelKind == Text
+  Rgb labelColour;
+  const char *splash;  // nullptr: draw the countdown; otherwise draw this text instead
+  Rgb bodyColour;
+};
+
+const char *SECT_WAITING = "Waiting for next group";
+
+const SectionStyle SECTIONS[] = {
+    {"Superfly", LabelKind::Clock, nullptr, {0, 0, 15}, "Superfly", {15, 15, 0}},
+    {"Landing Window", LabelKind::Text, "Land", {15, 15, 0}, nullptr, {15, 15, 0}},
+    {"Working Time", LabelKind::Text, "Work ", {0, 15, 0}, nullptr, {0, 15, 0}},
+    {"No Fly Time", LabelKind::Text, "NoFly", {15, 0, 0}, nullptr, {15, 0, 0}},
+    {"Preparation Time", LabelKind::Text, "Prep", {0, 15, 15}, nullptr, {0, 15, 15}},
+    {"Waiting for next group", LabelKind::Text, "Wait ", WHITE, nullptr, {15, 0, 15}},
+    {"Announcement in progress", LabelKind::Text, "Speak", WHITE, "Superfly", WHITE},
+    {"Test Flying Time", LabelKind::Text, "Test", {15, 15, 7}, nullptr, {15, 15, 7}},
+    {"Actual Time HH:MM", LabelKind::TimeOfDay, nullptr, WHITE, "Superfly", WHITE},
+};
+
+// "Waiting for next group" at 0000: no label, red countdown
+const SectionStyle WAITING_ZERO = {"", LabelKind::None, nullptr, WHITE, nullptr, {15, 0, 0}};
+
+// Returns nullptr for unknown sections (nothing is drawn)
+const SectionStyle *findSectionStyle(const TimeInfo &t)
+{
+  if (strcmp(t.sect, SECT_WAITING) == 0 && strcmp(t.timeStr, "0000") == 0)
+  {
+    return &WAITING_ZERO;
+  }
+  for (const SectionStyle &s : SECTIONS)
+  {
+    if (strcmp(t.sect, s.sect) == 0)
+    {
+      return &s;
+    }
+  }
+  return nullptr;
+}
+
+uint16_t colour(const Rgb &c)
+{
+  return dma_display->color444(c.r, c.g, c.b);
+}
+
+void blit(GFXcanvas16 &canvas, int x, int y)
+{
+  dma_display->drawRGBBitmap(x, y, canvas.getBuffer(), canvas.width(), canvas.height());
+}
+
+// "Superfly" splash text in the time block
+void drawSplash(const char *text, const Rgb &c)
+{
+  canvas_time.setFont(&FreeSansBold18pt7b);
+  canvas_time.setTextSize(1);
+  canvas_time.setTextColor(colour(c));
+  canvas_time.fillScreen(0x0000);
+  canvas_time.setCursor(8, 30); // Pos. is BASE LINE when using fonts!
+  canvas_time.print(text);
+  blit(canvas_time, 0, 18);
+}
+
+// Countdown digits with the colon drawn as two dots
+void drawClock(const char *timeStr, const Rgb &c)
+{
+  canvas_time.setFont(&FreeMonoBold18pt7b);
+  canvas_time.setTextSize(2);
+  canvas_time.setTextColor(colour(c));
+  canvas_time.fillScreen(0x0000);
+  canvas_time.fillCircle(80, 31, 2, colour(c));
+  canvas_time.fillCircle(80, 14, 2, colour(c));
+  canvas_time.setCursor(-5, 44); // Pos. is BASE LINE when using fonts!
+  canvas_time.print(timeStr);
+  blit(canvas_time, 0, 18);
+}
+
+void drawLabel(const char *text, const Rgb &c)
+{
+  canvas_time_type.fillScreen(0x0000);
+  canvas_time_type.setFont(&FreeSansBold9pt7b);
+  canvas_time_type.setTextSize(1);
+  canvas_time_type.setCursor(1, 14);
+  canvas_time_type.setTextColor(colour(c));
+  canvas_time_type.print(text);
+  blit(canvas_time_type, 0, 0);
+}
+
+void clearLabel()
+{
+  canvas_time_type.fillScreen(0x0000);
+  blit(canvas_time_type, 0, 0);
+}
+
+// Section label at (0,0) and time block at (0,18)
+void drawSection(const TimeInfo &t)
+{
+  const SectionStyle *style = findSectionStyle(t);
+  if (style == nullptr)
+  {
+    return;
+  }
+
+  char clockText[6];
+  switch (style->labelKind)
+  {
+  case LabelKind::Text:
+    drawLabel(style->label, style->labelColour);
+    break;
+  case LabelKind::Clock:
+    snprintf(clockText, sizeof(clockText), "%c%c:%c%c", t.timeStr[0], t.timeStr[1], t.timeStr[2], t.timeStr[3]);
+    drawLabel(clockText, style->labelColour);
+    break;
+  case LabelKind::TimeOfDay:
+    drawLabel(t.timeOfDay, style->labelColour);
+    break;
+  case LabelKind::None:
+    clearLabel();
+    break;
+  }
+
+  if (style->splash != nullptr)
+  {
+    drawSplash(style->splash, style->bodyColour);
+  }
+  else
+  {
+    drawClock(t.timeStr, style->bodyColour);
+  }
+}
+
+// Two lines of default-font text: line1 on top, task name below
+void drawGroupTaskLines(const char *line1, const char *task)
+{
+  canvas_group_task.fillScreen(0x0000);
+  canvas_group_task.setFont();
+  canvas_group_task.setTextSize(1);
+  canvas_group_task.setCursor(0, 1);
+  canvas_group_task.setTextColor(colour(WHITE));
+  canvas_group_task.print(line1);
+  canvas_group_task.setCursor(0, 9);
+  canvas_group_task.print(task);
+  blit(canvas_group_task, 56, 0);
+}
+
+// Round/group/flight and task name at (56,0)
+void drawGroupTask(const TimeInfo &t)
+{
+  char line1[40];
+
+  // Task "Superfly" (idle): blank
+  if (strcmp(t.task, "Superfly") == 0)
+  {
+    canvas_group_task.fillScreen(0x0000);
+    blit(canvas_group_task, 56, 0);
+  }
+  // Flight 1: always show "Round-n Group-x" and the task name
+  else if (strcmp(t.flight, "1") == 0)
+  {
+    snprintf(line1, sizeof(line1), "Round-%s Group-%s", t.round, t.group);
+    drawGroupTaskLines(line1, t.task);
+  }
+  // Later flights: alternate by the last seconds digit:
+  // 4 = "RO-n GR-x FL-n" + task name, 9 = "Flight n", otherwise blank
+  else if (t.timeStr[3] == '4')
+  {
+    snprintf(line1, sizeof(line1), "RO-%s GR-%s FL-%s", t.round, t.group, t.flight);
+    drawGroupTaskLines(line1, t.task);
+  }
+  else if (t.timeStr[3] == '9')
+  {
+    canvas_group_task.fillScreen(0x0000);
+    canvas_group_task.setFont(&FreeSansBold9pt7b);
+    canvas_group_task.setTextSize(1);
+    canvas_group_task.setCursor(10, 13);
+    canvas_group_task.setTextColor(colour(WHITE));
+    canvas_group_task.print("Flight ");
+    canvas_group_task.print(t.flight);
+    blit(canvas_group_task, 56, 0);
+  }
+  else
+  {
+    canvas_group_task.fillScreen(0x0000);
+    blit(canvas_group_task, 56, 0);
+  }
+}
+
+// "Pilots" label plus one pilot name per line, in flying order
+void drawRoster(JsonArray pilotList)
+{
+  Serial.println("Pilot List:");
+
+  int y = 0;
+  canvas_time.fillScreen(0x0000);
+  canvas_time.setFont();
+  canvas_time.setTextSize(1);
+  canvas_time.setTextColor(colour(WHITE));
+  for (JsonVariant v : pilotList)
+  {
+    int id = v.as<int>();
+
+    Serial.print(id);
+    Serial.print(" -> ");
+    Serial.println(getPilotName(id));
+
+    canvas_time.setCursor(2, y); // Default font: cursor is top-left of the text
+    canvas_time.print(getPilotName(id));
+    y += 8;
+  }
+  drawLabel("Pilots", {0, 15, 15});
+  blit(canvas_time, 0, 18);
+}
+
+// ---------------------------------------------------------------------------
+// Packet handling
+// ---------------------------------------------------------------------------
+
+// Copies the fields of a v1 "time" packet into t
+void parseTime(JsonObject d, TimeInfo &t)
+{
+  strcpy(t.timeOfDay, d["time_s"] | "");
+  snprintf(t.round, sizeof(t.round), "%d", d["r_num"] | 0);
+  strcpy(t.group, d["g_let"] | "");
+  snprintf(t.flight, sizeof(t.flight), "%d", d["f_num"] | 0);
+  strcpy(t.sect, d["sect"] | "");
+  strcpy(t.task, d["task_name"] | "");
+  // Drop the fixed 13-character prefix from the task name
+  memmove(t.task, t.task + 13, strlen(t.task + 13) + 1);
+  // Convert "MM:SS" to "MMSS" (the colon is drawn separately as two dots)
+  t.timeStr[0] = t.timeOfDay[0];
+  t.timeStr[1] = t.timeOfDay[1];
+  t.timeStr[2] = t.timeOfDay[3];
+  t.timeStr[3] = t.timeOfDay[4];
+  t.timeStr[4] = '\0';
 }
 
 // ESP-NOW receive callback: parses the JSON packet and redraws the display
@@ -125,361 +390,18 @@ void OnDataRecv(const esp_now_recv_info_t *info, const uint8_t *incomingData, in
   // p_list: draw the pilot names (and echo them to Serial), then hold the screen for 25 s
   if (strcmp(type, "p_list") == 0)
   {
-
-    JsonArray pilotList = doc["d"].as<JsonArray>();
-
-    Serial.println("Pilot List:");
-
-    int pilotlisty = 0;
-    canvas_time.fillScreen(0x0000);
-    canvas_time.setFont();
-    canvas_time.setTextSize(1);
-    canvas_time.setTextColor(dma_display->color444(15, 15, 15));
-    for (JsonVariant v : pilotList)
-    {
-
-      int id = v.as<int>();
-
-      Serial.print(id);
-      Serial.print(" -> ");
-
-      Serial.println(getPilotName(id));
-
-      canvas_time.setCursor(2, pilotlisty); // Default font: cursor is top-left of the text
-      canvas_time.print(getPilotName(id));
-      pilotlisty += 8;
-    }
-    canvas_time_type.fillScreen(0x0000);
-    canvas_time_type.setFont(&FreeSansBold9pt7b);
-    canvas_time_type.setTextSize(1);
-    canvas_time_type.setCursor(1, 14);
-    canvas_time_type.setTextColor(dma_display->color444(0, 15, 15));
-    canvas_time_type.print("Pilots");
-    dma_display->drawRGBBitmap(0, 0, canvas_time_type.getBuffer(), canvas_time_type.width(), canvas_time_type.height());
-    dma_display->drawRGBBitmap(0, 18, canvas_time.getBuffer(), canvas_time.width(), canvas_time.height());
+    drawRoster(doc["d"].as<JsonArray>());
     delay(25000);
   }
 
   // time: parse fields, then draw group/task and section/time
   if (strcmp(type, "time") == 0)
   {
+    TimeInfo t;
+    parseTime(doc["d"].as<JsonObject>(), t);
 
-    JsonObject d = doc["d"].as<JsonObject>();
-
-    strcpy(timepart, d["time_s"] | "");
-    snprintf(r_num, sizeof(r_num), "%d", d["r_num"] | 0);
-    strcpy(g_let, d["g_let"] | "");
-    snprintf(f_num, sizeof(f_num), "%d", d["f_num"] | 0);
-    strcpy(sect, d["sect"] | "");
-    strcpy(task_name, d["task_name"] | "");
-    // Drop the fixed 13-character prefix from the task name
-    memmove(task_name, task_name + 13, strlen(task_name + 13) + 1);
-    // Convert "MM:SS" to "MMSS" (the colon is drawn separately as two dots)
-    time_s[0] = timepart[0];
-    time_s[1] = timepart[1];
-    time_s[2] = timepart[3];
-    time_s[3] = timepart[4];
-    time_s[4] = '\0';
-
-    // Group/task area (56,0)
-    // Task "Superfly" (idle): blank
-    if (strcmp(task_name, "Superfly") == 0)
-    {
-      canvas_group_task.fillScreen(0x0000);
-      dma_display->drawRGBBitmap(56, 0, canvas_group_task.getBuffer(), canvas_group_task.width(), canvas_group_task.height());
-    }
-    // Flight 1: always show "Round-n Group-x" and the task name
-    else if (strcmp(f_num, "1") == 0)
-    {
-      canvas_group_task.fillScreen(0x0000);
-      canvas_group_task.setFont();
-      canvas_group_task.setTextSize(1);
-      canvas_group_task.setCursor(0, 1);
-      canvas_group_task.setTextColor(dma_display->color444(15, 15, 15));
-      canvas_group_task.print("Round-");
-      canvas_group_task.print(r_num);
-      canvas_group_task.print(" Group-");
-      canvas_group_task.print(g_let);
-      canvas_group_task.setCursor(0, 9);
-      canvas_group_task.setTextColor(dma_display->color444(15, 15, 15));
-      canvas_group_task.print(task_name);
-      dma_display->drawRGBBitmap(56, 0, canvas_group_task.getBuffer(), canvas_group_task.width(), canvas_group_task.height());
-    }
-    // Later flights: alternate by the last seconds digit:
-    // 4 = "RO-n GR-x FL-n" + task name, 9 = "Flight n", otherwise blank
-    else
-    {
-      if (time_s[3] == '4')
-      {
-        canvas_group_task.fillScreen(0x0000);
-        canvas_group_task.setFont();
-        canvas_group_task.setTextSize(1);
-        canvas_group_task.setCursor(0, 1);
-        canvas_group_task.setTextColor(dma_display->color444(15, 15, 15));
-        canvas_group_task.print("RO-");
-        canvas_group_task.print(r_num);
-        canvas_group_task.print(" GR-");
-        canvas_group_task.print(g_let);
-        canvas_group_task.print(" FL-");
-        canvas_group_task.print(f_num);
-        canvas_group_task.setCursor(0, 9);
-        canvas_group_task.setTextColor(dma_display->color444(15, 15, 15));
-        canvas_group_task.print(task_name);
-        dma_display->drawRGBBitmap(56, 0, canvas_group_task.getBuffer(), canvas_group_task.width(), canvas_group_task.height());
-      }
-      else if (time_s[3] == '9')
-      {
-        canvas_group_task.fillScreen(0x0000);
-        canvas_group_task.setFont(&FreeSansBold9pt7b);
-        canvas_group_task.setTextSize(1);
-        canvas_group_task.setCursor(10, 13);
-        canvas_group_task.setTextColor(dma_display->color444(15, 15, 15));
-        canvas_group_task.print("Flight ");
-        canvas_group_task.print(f_num);
-        dma_display->drawRGBBitmap(56, 0, canvas_group_task.getBuffer(), canvas_group_task.width(), canvas_group_task.height());
-      }
-      else
-      {
-        canvas_group_task.fillScreen(0x0000);
-        dma_display->drawRGBBitmap(56, 0, canvas_group_task.getBuffer(), canvas_group_task.width(), canvas_group_task.height());
-      }
-    }
-
-    // Section label (0,0) and time (0,18)
-    // Section "Superfly": label shows the time as MM:SS, body shows the text "Superfly"
-    if (strcmp(sect, "Superfly") == 0)
-    {
-      // Time Type canvas
-      canvas_time_type.fillScreen(0x0000);
-      canvas_time_type.setFont(&FreeSansBold9pt7b);
-      canvas_time_type.setTextSize(1);
-      canvas_time_type.setCursor(1, 14);
-      canvas_time_type.setTextColor(dma_display->color444(0, 0, 15));
-      canvas_time_type.print(time_s[0]);
-      canvas_time_type.print(time_s[1]);
-      canvas_time_type.print(':');
-      canvas_time_type.print(time_s[2]);
-      canvas_time_type.print(time_s[3]);
-      dma_display->drawRGBBitmap(0, 0, canvas_time_type.getBuffer(), canvas_time_type.width(), canvas_time_type.height());
-
-      // Time canvas
-      canvas_time.setFont(&FreeSansBold18pt7b);
-      canvas_time.setTextSize(1);
-      canvas_time.setTextColor(dma_display->color444(15, 15, 0));
-      canvas_time.fillScreen(0x0000); // Clear canvas (not display)
-      canvas_time.setCursor(8, 30);   // Pos. is BASE LINE when using fonts!
-      canvas_time.print("Superfly");
-      dma_display->drawRGBBitmap(0, 18, canvas_time.getBuffer(), canvas_time.width(), canvas_time.height());
-    }
-
-    // Landing Window
-    else if (strcmp(sect, "Landing Window") == 0)
-    {
-      // Time Type canvas
-      canvas_time_type.fillScreen(dma_display->color444(0, 0, 0)); // Clear canvas (not display)
-      canvas_time_type.setFont(&FreeSansBold9pt7b);
-      canvas_time_type.setTextSize(1);
-      canvas_time_type.setCursor(1, 14);
-      canvas_time_type.setTextColor(dma_display->color444(15, 15, 0));
-      canvas_time_type.print("Land");
-      dma_display->drawRGBBitmap(0, 0, canvas_time_type.getBuffer(), canvas_time_type.width(), canvas_time_type.height());
-
-      // Time canvas
-      canvas_time.setFont(&FreeMonoBold18pt7b);
-      canvas_time.setTextSize(2);
-      canvas_time.setTextColor(dma_display->color444(15, 15, 0));
-      canvas_time.fillScreen(0x0000); // Clear canvas (not display)
-      canvas_time.fillCircle(80, 31, 2, (dma_display->color444(15, 15, 0)));
-      canvas_time.fillCircle(80, 14, 2, (dma_display->color444(15, 15, 0)));
-      canvas_time.setCursor(-5, 44); // Pos. is BASE LINE when using fonts!
-      canvas_time.print(time_s);
-      dma_display->drawRGBBitmap(0, 18, canvas_time.getBuffer(), canvas_time.width(), canvas_time.height());
-    }
-
-    // Working Time
-    else if (strcmp(sect, "Working Time") == 0)
-    {
-      // Time Type canvas
-      canvas_time_type.fillScreen(dma_display->color444(0, 0, 0)); // Clear canvas (not display)
-      canvas_time_type.setFont(&FreeSansBold9pt7b);
-      canvas_time_type.setTextSize(1);
-      canvas_time_type.setCursor(1, 14);
-      canvas_time_type.setTextColor(dma_display->color444(0, 15, 0));
-      canvas_time_type.print("Work ");
-      dma_display->drawRGBBitmap(0, 0, canvas_time_type.getBuffer(), canvas_time_type.width(), canvas_time_type.height());
-
-      // Time canvas
-      canvas_time.setFont(&FreeMonoBold18pt7b);
-      canvas_time.setTextSize(2);
-      canvas_time.setTextColor(dma_display->color444(0, 15, 0));
-      canvas_time.fillScreen(0x0000); // Clear canvas (not display)
-      canvas_time.fillCircle(80, 31, 2, (dma_display->color444(0, 15, 0)));
-      canvas_time.fillCircle(80, 14, 2, (dma_display->color444(0, 15, 0)));
-      canvas_time.setCursor(-5, 44); // Pos. is BASE LINE when using fonts!
-      canvas_time.print(time_s);
-      dma_display->drawRGBBitmap(0, 18, canvas_time.getBuffer(), canvas_time.width(), canvas_time.height());
-    }
-
-    // No Fly Time
-    else if (strcmp(sect, "No Fly Time") == 0)
-    {
-      // Time Type canvas
-      canvas_time_type.fillScreen(dma_display->color444(0, 0, 0)); // Clear canvas (not display)
-      canvas_time_type.setFont(&FreeSansBold9pt7b);
-      canvas_time_type.setTextSize(1);
-      canvas_time_type.setCursor(1, 14);
-      canvas_time_type.setTextColor(dma_display->color444(15, 0, 0));
-      canvas_time_type.print("NoFly");
-      dma_display->drawRGBBitmap(0, 0, canvas_time_type.getBuffer(), canvas_time_type.width(), canvas_time_type.height());
-
-      // Time canvas
-      canvas_time.setFont(&FreeMonoBold18pt7b);
-      canvas_time.setTextSize(2);
-      canvas_time.setTextColor(dma_display->color444(15, 0, 0));
-      canvas_time.fillScreen(0x0000); // Clear canvas (not display)
-      canvas_time.fillCircle(80, 31, 2, (dma_display->color444(15, 0, 0)));
-      canvas_time.fillCircle(80, 14, 2, (dma_display->color444(15, 0, 0)));
-      canvas_time.setCursor(-5, 44); // Pos. is BASE LINE when using fonts!
-      canvas_time.print(time_s);
-      dma_display->drawRGBBitmap(0, 18, canvas_time.getBuffer(), canvas_time.width(), canvas_time.height());
-    }
-
-    // Preparation Time
-    else if (strcmp(sect, "Preparation Time") == 0)
-    {
-      // Time Type canvas
-      canvas_time_type.fillScreen(dma_display->color444(0, 0, 0)); // Clear canvas (not display)
-      canvas_time_type.setFont(&FreeSansBold9pt7b);
-      canvas_time_type.setTextSize(1);
-      canvas_time_type.setCursor(1, 14);
-      canvas_time_type.setTextColor(dma_display->color444(0, 15, 15));
-      canvas_time_type.print("Prep");
-      dma_display->drawRGBBitmap(0, 0, canvas_time_type.getBuffer(), canvas_time_type.width(), canvas_time_type.height());
-
-      // Time canvas
-      canvas_time.setFont(&FreeMonoBold18pt7b);
-      canvas_time.setTextSize(2);
-      canvas_time.setTextColor(dma_display->color444(0, 15, 15));
-      canvas_time.fillScreen(0x0000); // Clear canvas (not display)
-      canvas_time.fillCircle(80, 31, 2, (dma_display->color444(0, 15, 15)));
-      canvas_time.fillCircle(80, 14, 2, (dma_display->color444(0, 15, 15)));
-      canvas_time.setCursor(-5, 44); // Pos. is BASE LINE when using fonts!
-      canvas_time.print(time_s);
-      dma_display->drawRGBBitmap(0, 18, canvas_time.getBuffer(), canvas_time.width(), canvas_time.height());
-    }
-
-    // Waiting for next group: at 0000 show a red 0000 with no label
-    else if (strcmp(sect, "Waiting for next group") == 0)
-    {
-
-      if (strcmp(time_s, "0000") == 0)
-      {
-        // Time Type canvas
-        canvas_time_type.fillScreen(dma_display->color444(0, 0, 0)); // Clear canvas (not display)
-        dma_display->drawRGBBitmap(0, 0, canvas_time_type.getBuffer(), canvas_time_type.width(), canvas_time_type.height());
-
-        // Time canvas
-        canvas_time.setFont(&FreeMonoBold18pt7b);
-        canvas_time.setTextSize(2);
-        canvas_time.setTextColor(dma_display->color444(15, 0, 0));
-        canvas_time.fillScreen(0x0000); // Clear canvas (not display)
-        canvas_time.fillCircle(80, 31, 2, (dma_display->color444(15, 0, 0)));
-        canvas_time.fillCircle(80, 14, 2, (dma_display->color444(15, 0, 0)));
-        canvas_time.setCursor(-5, 44); // Pos. is BASE LINE when using fonts!
-        canvas_time.print("0000");
-        dma_display->drawRGBBitmap(0, 18, canvas_time.getBuffer(), canvas_time.width(), canvas_time.height());
-      }
-      else
-      {
-        // Time Type canvas
-        canvas_time_type.fillScreen(dma_display->color444(0, 0, 0)); // Clear canvas (not display)
-        canvas_time_type.setFont(&FreeSansBold9pt7b);
-        canvas_time_type.setTextSize(1);
-        canvas_time_type.setCursor(1, 14);
-        canvas_time_type.setTextColor(dma_display->color444(15, 15, 15));
-        canvas_time_type.print("Wait ");
-        dma_display->drawRGBBitmap(0, 0, canvas_time_type.getBuffer(), canvas_time_type.width(), canvas_time_type.height());
-
-        // Time canvas
-        canvas_time.setFont(&FreeMonoBold18pt7b);
-        canvas_time.setTextSize(2);
-        canvas_time.setTextColor(dma_display->color444(15, 0, 15));
-        canvas_time.fillScreen(0x0000); // Clear canvas (not display)
-        canvas_time.fillCircle(80, 31, 2, (dma_display->color444(15, 0, 15)));
-        canvas_time.fillCircle(80, 14, 2, (dma_display->color444(15, 0, 15)));
-        canvas_time.setCursor(-5, 44); // Pos. is BASE LINE when using fonts!
-        canvas_time.print(time_s);
-        dma_display->drawRGBBitmap(0, 18, canvas_time.getBuffer(), canvas_time.width(), canvas_time.height());
-      }
-    }
-
-    // Announcement in progress: "Speak" label, "Superfly" body
-    else if (strcmp(sect, "Announcement in progress") == 0)
-    {
-      // Time Type canvas
-      canvas_time_type.fillScreen(dma_display->color444(0, 0, 0)); // Clear canvas (not display)
-      canvas_time_type.setFont(&FreeSansBold9pt7b);
-      canvas_time_type.setTextSize(1);
-      canvas_time_type.setCursor(1, 14);
-      canvas_time_type.setTextColor(dma_display->color444(15, 15, 15));
-      canvas_time_type.print("Speak");
-      dma_display->drawRGBBitmap(0, 0, canvas_time_type.getBuffer(), canvas_time_type.width(), canvas_time_type.height());
-
-      // Time canvas
-      canvas_time.setFont(&FreeSansBold18pt7b);
-      canvas_time.setTextSize(1);
-      canvas_time.setTextColor(dma_display->color444(15, 15, 15));
-      canvas_time.fillScreen(0x0000); // Clear canvas (not display)
-      canvas_time.setCursor(8, 30);   // Pos. is BASE LINE when using fonts!
-      canvas_time.print("Superfly");
-      dma_display->drawRGBBitmap(0, 18, canvas_time.getBuffer(), canvas_time.width(), canvas_time.height());
-    }
-
-    // Test Flying Time
-    else if (strcmp(sect, "Test Flying Time") == 0)
-    {
-      // Time Type canvas
-      canvas_time_type.fillScreen(dma_display->color444(0, 0, 0)); // Clear canvas (not display)
-      canvas_time_type.setFont(&FreeSansBold9pt7b);
-      canvas_time_type.setTextSize(1);
-      canvas_time_type.setCursor(1, 14);
-      canvas_time_type.setTextColor(dma_display->color444(15, 15, 7));
-      canvas_time_type.print("Test");
-      dma_display->drawRGBBitmap(0, 0, canvas_time_type.getBuffer(), canvas_time_type.width(), canvas_time_type.height());
-
-      // Time canvas
-      canvas_time.setFont(&FreeMonoBold18pt7b);
-      canvas_time.setTextSize(2);
-      canvas_time.setTextColor(dma_display->color444(15, 15, 7));
-      canvas_time.fillScreen(0x0000); // Clear canvas (not display)
-      canvas_time.fillCircle(80, 31, 2, (dma_display->color444(15, 15, 7)));
-      canvas_time.fillCircle(80, 14, 2, (dma_display->color444(15, 15, 7)));
-      canvas_time.setCursor(-5, 44); // Pos. is BASE LINE when using fonts!
-      canvas_time.print(time_s);
-      dma_display->drawRGBBitmap(0, 18, canvas_time.getBuffer(), canvas_time.width(), canvas_time.height());
-    }
-
-    // Time of day: "HH:MM" in the label area, "Superfly" body
-    else if (strcmp(sect, "Actual Time HH:MM") == 0)
-    {
-      // Time Type canvas
-      canvas_time_type.fillScreen(dma_display->color444(0, 0, 0)); // Clear canvas (not display)
-      canvas_time_type.setFont(&FreeSansBold9pt7b);
-      canvas_time_type.setTextSize(1);
-      canvas_time_type.setCursor(1, 14);
-      canvas_time_type.setTextColor(dma_display->color444(15, 15, 15));
-      canvas_time_type.print(timepart);
-      dma_display->drawRGBBitmap(0, 0, canvas_time_type.getBuffer(), canvas_time_type.width(), canvas_time_type.height());
-
-      // Time canvas
-      canvas_time.setFont(&FreeSansBold18pt7b);
-      canvas_time.setTextSize(1);
-      canvas_time.setTextColor(dma_display->color444(15, 15, 15));
-      canvas_time.fillScreen(0x0000); // Clear canvas (not display)
-      canvas_time.setCursor(8, 30);   // Pos. is BASE LINE when using fonts!
-      canvas_time.print("Superfly");
-      dma_display->drawRGBBitmap(0, 18, canvas_time.getBuffer(), canvas_time.width(), canvas_time.height());
-    }
+    drawGroupTask(t);
+    drawSection(t);
 
     digitalWrite(LED_BUILTIN, LOW); // Clear activity indicator
   }
@@ -511,13 +433,7 @@ void setup()
   dma_display = new VirtualMatrixPanel((*matrix), NUM_ROWS, NUM_COLS, PANEL_RES_X, PANEL_RES_Y, VIRTUAL_MATRIX_CHAIN_TYPE);
 
   // Show "Superfly" on startup
-  canvas_time.setFont(&FreeSansBold18pt7b);
-  canvas_time.setTextSize(1);
-  canvas_time.setTextColor(dma_display->color444(15, 15, 15));
-  canvas_time.fillScreen(0x0000); // Clear canvas (not display)
-  canvas_time.setCursor(8, 30);   // Pos. is BASE LINE when using fonts!
-  canvas_time.print("Superfly");
-  dma_display->drawRGBBitmap(0, 18, canvas_time.getBuffer(), canvas_time.width(), canvas_time.height());
+  drawSplash("Superfly", WHITE);
 
   // Set device as a Wi-Fi Station
   WiFi.mode(WIFI_STA);

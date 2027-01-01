@@ -5,27 +5,30 @@ Arduino/PlatformIO firmware for an Adafruit MatrixPortal ESP32-S3 driving a 5x2 
 ## Build and run
 
 - Build: `pio run`. Upload: `pio run -t upload -e adafruit_matrixportal_esp32s3 --upload-port COM6`. Monitor: 19200 baud (set in [platformio.ini](platformio.ini)).
-- No tests exist (`test/` is empty). Verify by building, then by checking Serial output on hardware.
+- No tests exist (`test/` is empty). Verify by building, then by checking Serial output on hardware. Recent refactors were build-verified only.
 - `WIFI_BW_HT20` build flag and ESP-NOW channel 4 (`ESPNOW_CHANNEL`) must match the transmitter.
 
-## Architecture
+## Architecture (src/)
 
-- Everything lives in [src/main.cpp](src/main.cpp): pin map, panel setup, ESP-NOW receive callback (`OnDataRecv`), pilot storage, and all drawing.
-- Rendering uses three off-screen `GFXcanvas16` buffers (`canvas_time` 160x46, `canvas_time_type` 56x17, `canvas_group_task` 104x17) blitted to the `VirtualMatrixPanel` at fixed offsets: type (0,0), group/task (56,0), time/roster (0,18).
+- [main.cpp](src/main.cpp): `setup()` and a `loop()` that drains the packet queue.
+- [config.h](src/config.h): pin map, panel geometry, ESP-NOW channel.
+- [espnow_rx.cpp](src/espnow_rx.cpp): Wi-Fi/ESP-NOW init. The receive callback (IDF5 signature) only copies the packet into a queue; all parsing and drawing happens in `loop()`.
+- [protocol_v1.cpp](src/protocol_v1.cpp): JSON envelope `{"t": type, "d": data}` handling for **v1** (`p_def`, `p_list`, `time`). Replace this module for v2, specified in [ESPNOW_V2_PROTOCOL.md](ESPNOW_V2_PROTOCOL.md) (compact keys, `sc` section codes, receiver self-clocked countdown from `rm`, `p_defs` batches). Follow that document rather than restating it.
+- [pilots.cpp](src/pilots.cpp): bounded pilot store, upsert by id.
+- [display.cpp](src/display.cpp): panel setup and all drawing. Three off-screen `GFXcanvas16` buffers (time 160x46, type 56x17, group/task 104x17) are blitted at fixed offsets: type (0,0), group/task (56,0), time/roster (0,18). Section rendering is table-driven.
 - Colours use `color444(r,g,b)` with 0-15 per channel.
-- Protocol: JSON envelope `{"t": type, "d": data}`. The code currently implements **v1** (`p_def`, `slot_time`, `time_s`, `sect` long text, etc.). The target is **v2**, specified in [ESPNOW_V2_PROTOCOL.md](ESPNOW_V2_PROTOCOL.md) (compact keys, `sc` section codes, receiver self-clocked countdown from `rm`, `p_defs` batches). Follow that document rather than restating it.
 
-## Known pitfalls in the current code
+## Pitfalls
 
-- `OnDataRecv` does JSON parsing, drawing and even `delay(25000)` (after `p_list`) inside the ESP-NOW callback. Callbacks run in the Wi-Fi task context; long work there blocks reception. A v2 self-clocking design needs the callback to only copy/timestamp the packet and the `loop()` to parse and render.
-- `rawSerialData[250]` is copied with `memcpy(..., len)` without a length check; v2 packets can reach 235 bytes, and the doc recommends a buffer of at least 251 bytes.
-- `pilots[50]` is appended to with no bounds check and never cleared between rosters; v2 requires upsert by `id`.
-- Many global `char` buffers (`type`, `slot_time`, `no_fly`, `timeType`, `groupChr`, ...) are unused or shadowed by locals. `timecount` is only reset. `QuickEspNow` in `lib_deps` is unused (code uses `esp_now.h` directly).
-- The per-section draw blocks are near-identical copy-paste (label, colour, font, colon dots). Differences are only label text, colour, and a few special cases (`Superfly`, `Waiting` at `0000`, `Announcement`, time-of-day). Prefer a table-driven approach keyed by section when refactoring.
-- The `time_s` colon is drawn as two `fillCircle` dots at (80,14) and (80,31) with `setTextSize(2)` and cursor (-5,44); the 4-digit string has no colon. Keep these coordinates when refactoring or layout will break.
-- The callback signature `(uint8_t*, uint8_t*, uint8_t)` is cast with `esp_now_recv_cb_t(...)`; this is the pre-IDF5 style. Check the installed framework version before changing it.
+- Never do slow work (drawing, JSON, delays) in the ESP-NOW callback; it runs in the Wi-Fi task. The 25 s roster hold is a timestamp that makes `time` packets be skipped, not a `delay()`.
+- A v2 self-clocked design should keep the callback copy-only; packets can reach 235 bytes, so queue slots must be at least 251 bytes.
+- The `time_s` colon is drawn as two `fillCircle` dots at (80,14) and (80,31) with `setTextSize(2)` and cursor (-5,44); the 4-digit string has no colon. Keep these coordinates when changing the layout.
+- The v1 task name carries a fixed 13-character prefix that is stripped in `parseTime`.
+- The callback signature is `(const esp_now_recv_info_t*, const uint8_t*, int)` (IDF5, espressif32 9.0.0).
 
 ## Conventions
 
 - Keep changes to hardware pin/panel configuration (`R1_PIN`..`CLK_PIN`, `FM6126A`, 20 MHz I2S, `PIXEL_COLOR_DEPTH_BITS 3`) out of refactors unless asked.
-- Preserve existing on-screen behaviour when tidying: do a behaviour-preserving refactor first, then the v2 protocol update as a separate step.
+- Preserve on-screen behaviour when tidying; do behaviour-preserving refactors as separate commits from protocol changes.
+- Use bounded string functions (`strlcpy`, `snprintf`) for all packet-derived strings.
+- Style: Allman braces, 2-space indent.

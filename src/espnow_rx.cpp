@@ -49,22 +49,7 @@ void espnowRxBegin()
   esp_wifi_set_channel(ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE);
   esp_wifi_set_promiscuous(false);
 
-  uint8_t primary;
-  wifi_second_chan_t second;
-  esp_wifi_get_channel(&primary, &second);
-  Serial.print("WiFi channel: ");
-  Serial.println(primary);
-  Serial.print("MAC: ");
-  Serial.println(WiFi.macAddress());
-
-  if (esp_now_init() == ESP_OK)
-  {
-    Serial.println("ESPNow Init Success");
-  }
-  else
-  {
-    Serial.println("ESPNow Init Failed");
-  }
+  esp_now_init();
 
   // Registered even if init failed
   esp_now_register_recv_cb(onDataRecv);

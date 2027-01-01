@@ -53,10 +53,8 @@ static void showRoster(JsonArray pilotList)
   drawRoster(names, count);
 }
 
-void protocolProcess(const char *json)
+static void handlePacket(const char *json)
 {
-  digitalWrite(LED_BUILTIN, HIGH); // Activity indicator; cleared at the end of the "time" handler
-
   Serial.println(json);
 
   JsonDocument doc;
@@ -99,7 +97,12 @@ void protocolProcess(const char *json)
     TimeInfo t;
     parseTime(doc["d"].as<JsonObject>(), t);
     drawTime(t);
-
-    digitalWrite(LED_BUILTIN, LOW); // Clear activity indicator
   }
+}
+
+void protocolProcess(const char *json)
+{
+  digitalWrite(LED_BUILTIN, HIGH); // Activity indicator, on while a packet is processed
+  handlePacket(json);
+  digitalWrite(LED_BUILTIN, LOW);
 }

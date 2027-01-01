@@ -2,9 +2,9 @@
 #include <Arduino.h>
 #include <ESP32-VirtualMatrixPanel-I2S-DMA.h>
 #include <Adafruit_GFX.h>
-#include <Fonts/FreeMonoBold18pt7b.h>
 #include <Fonts/FreeSansBold9pt7b.h>
 #include <Fonts/FreeSansBold18pt7b.h>
+#include "../fonts/consolab32pt7b.h"
 #include "display.h"
 
 static HUB75_I2S_CFG::i2s_pins _pins = {R1_PIN, G1_PIN, B1_PIN, R2_PIN, G2_PIN, B2_PIN, A_PIN, B_PIN, C_PIN, D_PIN, E_PIN, LAT_PIN, OE_PIN, CLK_PIN};
@@ -14,10 +14,64 @@ static MatrixPanel_I2S_DMA *matrix = nullptr;
 // Virtual 160x64 display built on top of the physical panel chain
 static VirtualMatrixPanel *dma_display = nullptr;
 
-// Off-screen canvases, blitted to the display at fixed offsets
-static GFXcanvas16 canvas_time(160, 46);       // Time / pilot roster block at (0,18)
-static GFXcanvas16 canvas_time_type(56, 17);   // Section label (Work, Prep, ...) at (0,0)
-static GFXcanvas16 canvas_group_task(104, 17); // Round/group/flight and task name at (56,0)
+// An off-screen canvas together with where it is blitted on the display
+struct Region
+{
+  GFXcanvas16 canvas;
+  int16_t x, y; // top-left on the display
+
+  Region(int16_t w, int16_t h, int16_t x, int16_t y) : canvas(w, h), x(x), y(y) {}
+};
+
+static Region REGION_TIME(160, 46, 0, 18);  // Time / pilot roster block
+static Region REGION_TYPE(56, 17, 0, 0);    // Section label (Work, Prep, ...)
+static Region REGION_GROUP(104, 17, 56, 0); // Round/group/flight and task name
+
+// Font, size and position of a piece of text within a Region.
+// font == nullptr selects the built-in font, whose (x,y) is the text's top-left;
+// for GFX fonts (x,y) is the BASE LINE.
+struct TextStyle
+{
+  const GFXfont *font;
+  uint8_t size;
+  int16_t x, y;
+};
+
+static const TextStyle STYLE_SPLASH = {&FreeSansBold18pt7b, 1, 8, 30};
+// Countdown digits, each pair 2 x 35 px = 70 wide. MM and SS are positioned separately;
+// the colon (CLOCK_LAYOUT.colonX) should sit midway between the end of MM and the start of SS.
+static const TextStyle STYLE_CLOCK_MM = {&consolab32pt7b, 1, 5, 43};  // Spans x=5..75
+static const TextStyle STYLE_CLOCK_SS = {&consolab32pt7b, 1, 85, 43}; // Spans x=85..155
+static const TextStyle STYLE_LABEL = {&FreeSansBold9pt7b, 1, 1, 14};
+static const TextStyle STYLE_GROUP_LINE1 = {nullptr, 1, 0, 1};
+static const TextStyle STYLE_GROUP_LINE2 = {nullptr, 1, 0, 9};
+static const TextStyle STYLE_FLIGHT = {&FreeSansBold9pt7b, 1, 10, 13};
+
+// Prep: the small countdown and the "Prep" label alternate in REGION_TYPE
+static const int PREP_TIMER_SECS = 10; // Seconds of countdown ...
+static const int PREP_LABEL_SECS = 2;  // ... then seconds of the label, repeating
+// Pilot roster: names in columns of ROSTER_ROWS, scrolled right to left.
+// STYLE_ROSTER.x is 0; each column's x is added when drawing. Baselines are 13, 28, 43.
+static const TextStyle STYLE_ROSTER = {&FreeSansBold9pt7b, 1, 0, 13};
+static const int ROSTER_ROWS = 3;
+static const int ROSTER_ROW_PITCH = 15;            // Baseline spacing, spreads 3 rows evenly over 46 px
+static const int ROSTER_MAX = 50;                  // Matches the pilot store
+static const int ROSTER_NAME_LEN = 40;             // Matches the pilot store
+static const int ROSTER_MARGIN_X = 2;              // Left margin before the first column
+static const int ROSTER_COL_GAP = 12;              // Blank pixels between columns
+static const int ROSTER_LOOP_GAP = 40;             // Extra blank pixels before the list repeats
+static const int ROSTER_PASSES = 2;                // Full scrolls of the list before the roster ends
+static const uint32_t ROSTER_SCROLL_PX_PER_S = 40; // Scroll speed
+
+// Countdown colon: two dots centred between digit pairs (the 4-digit timeStr has no colon)
+struct ClockLayout
+{
+  int16_t colonX;
+  int16_t dotTopY, dotBottomY;
+  int16_t dotRadius;
+};
+
+static const ClockLayout CLOCK_LAYOUT = {80, 14, 31, 2};
 
 struct Rgb
 {
@@ -42,16 +96,19 @@ struct SectionStyle
   Rgb labelColour;
   const char *splash; // nullptr: draw the countdown; otherwise draw this text instead
   Rgb bodyColour;
+  bool prepLayout;    // Pilot roster in the main block; label alternates with a small timer
+  bool flightNumber;  // Flights after the first: show "Flight n" continuously at top right
 };
 
 static const char *SC_WAITING = "WA";
 static const char *SC_TIME_OF_DAY = "TD";
+static const char *TASK_ALL_UP = "All Up"; // Task names ("tn") of the All Up task start with this
 
 static const SectionStyle SECTIONS[] = {
-    {"LT", LabelKind::Text, "Land", {15, 15, 0}, nullptr, {15, 15, 0}},
-    {"WT", LabelKind::Text, "Work ", {0, 15, 0}, nullptr, {0, 15, 0}},
-    {"NF", LabelKind::Text, "NoFly", {15, 0, 0}, nullptr, {15, 0, 0}},
-    {"PT", LabelKind::Text, "Prep", {0, 15, 15}, nullptr, {0, 15, 15}},
+    {"LT", LabelKind::Text, "Land", {15, 15, 0}, nullptr, {15, 15, 0}, false, true},
+    {"WT", LabelKind::Text, "Work ", {0, 15, 0}, nullptr, {0, 15, 0}, false, true},
+    {"NF", LabelKind::Text, "NoFly", {15, 0, 0}, nullptr, {15, 0, 0}, false, true},
+    {"PT", LabelKind::Text, "Prep", {0, 15, 15}, nullptr, {0, 15, 15}, true},
     {"WA", LabelKind::Text, "Wait ", WHITE, nullptr, {15, 0, 15}},
     {"AN", LabelKind::Text, "Speak", WHITE, "Superfly", WHITE},
     {"TT", LabelKind::Text, "Test", {15, 15, 7}, nullptr, {15, 15, 7}},
@@ -85,52 +142,136 @@ static uint16_t colour(const Rgb &c)
   return dma_display->color444(c.r, c.g, c.b);
 }
 
-static void blit(GFXcanvas16 &canvas, int x, int y)
+static void clearRegion(Region &r)
 {
-  dma_display->drawRGBBitmap(x, y, canvas.getBuffer(), canvas.width(), canvas.height());
+  r.canvas.fillScreen(0x0000);
+}
+
+// Copy the region's canvas to the display
+static void flush(Region &r)
+{
+  dma_display->drawRGBBitmap(r.x, r.y, r.canvas.getBuffer(), r.canvas.width(), r.canvas.height());
+}
+
+static void clearAndFlush(Region &r)
+{
+  clearRegion(r);
+  flush(r);
+}
+
+// Print text into a region (does not clear or flush); dx/dy shift the style's x/y
+static void drawText(Region &r, const TextStyle &s, const Rgb &c, const char *text, int16_t dx = 0, int16_t dy = 0)
+{
+  r.canvas.setFont(s.font);
+  r.canvas.setTextSize(s.size);
+  r.canvas.setTextColor(colour(c));
+  r.canvas.setCursor(s.x + dx, s.y + dy);
+  r.canvas.print(text);
+}
+
+// GFX fonts advance the cursor by a fixed amount per digit, but each glyph's ink has its own
+// width and offset, so normal text looks like it shifts as the digits change. These draw each
+// glyph with its ink centred in its advance cell instead (size 1 GFX fonts only).
+static const GFXglyph *glyphFor(const GFXfont *f, char ch)
+{
+  uint8_t u = (uint8_t)ch;
+  if (u < f->first || u > f->last)
+  {
+    return nullptr;
+  }
+  return &f->glyph[u - f->first];
+}
+
+// Total advance of text: constant for digits, whatever their value
+static int16_t steadyWidth(const TextStyle &s, const char *text)
+{
+  int16_t w = 0;
+  for (; *text; text++)
+  {
+    const GFXglyph *g = glyphFor(s.font, *text);
+    if (g != nullptr)
+    {
+      w += g->xAdvance;
+    }
+  }
+  return w;
+}
+
+// Like drawText; dx shifts the style's x, which is the left edge of the first cell
+static void drawSteadyText(Region &r, const TextStyle &s, const Rgb &c, const char *text, int16_t dx = 0)
+{
+  for (; *text; text++)
+  {
+    const GFXglyph *g = glyphFor(s.font, *text);
+    if (g == nullptr)
+    {
+      continue;
+    }
+    char one[2] = {*text, '\0'};
+    drawText(r, s, c, one, dx + (g->xAdvance - g->width) / 2 - g->xOffset);
+    dx += g->xAdvance;
+  }
+}
+
+// Like drawSteadyText, but centred horizontally in the region (the style's x is ignored)
+static void drawSteadyTextCentered(Region &r, const TextStyle &s, const Rgb &c, const char *text)
+{
+  drawSteadyText(r, s, c, text, (r.canvas.width() - steadyWidth(s, text)) / 2 - s.x);
 }
 
 // "Superfly" splash text in the time block
 static void drawSplash(const char *text, const Rgb &c)
 {
-  canvas_time.setFont(&FreeSansBold18pt7b);
-  canvas_time.setTextSize(1);
-  canvas_time.setTextColor(colour(c));
-  canvas_time.fillScreen(0x0000);
-  canvas_time.setCursor(8, 30); // Pos. is BASE LINE when using fonts!
-  canvas_time.print(text);
-  blit(canvas_time, 0, 18);
+  clearRegion(REGION_TIME);
+  drawText(REGION_TIME, STYLE_SPLASH, c, text);
+  flush(REGION_TIME);
 }
 
 // Countdown digits with the colon drawn as two dots
 static void drawClock(const char *timeStr, const Rgb &c)
 {
-  canvas_time.setFont(&FreeMonoBold18pt7b);
-  canvas_time.setTextSize(2);
-  canvas_time.setTextColor(colour(c));
-  canvas_time.fillScreen(0x0000);
-  canvas_time.fillCircle(80, 31, 2, colour(c));
-  canvas_time.fillCircle(80, 14, 2, colour(c));
-  canvas_time.setCursor(-5, 44); // Pos. is BASE LINE when using fonts!
-  canvas_time.print(timeStr);
-  blit(canvas_time, 0, 18);
+  clearRegion(REGION_TIME);
+  REGION_TIME.canvas.fillCircle(CLOCK_LAYOUT.colonX, CLOCK_LAYOUT.dotBottomY, CLOCK_LAYOUT.dotRadius, colour(c));
+  REGION_TIME.canvas.fillCircle(CLOCK_LAYOUT.colonX, CLOCK_LAYOUT.dotTopY, CLOCK_LAYOUT.dotRadius, colour(c));
+  char mm[3] = {timeStr[0], timeStr[1], '\0'};
+  char ss[3] = {timeStr[2], timeStr[3], '\0'};
+  drawSteadyText(REGION_TIME, STYLE_CLOCK_MM, c, mm);
+  drawSteadyText(REGION_TIME, STYLE_CLOCK_SS, c, ss);
+  flush(REGION_TIME);
 }
 
 static void drawLabel(const char *text, const Rgb &c)
 {
-  canvas_time_type.fillScreen(0x0000);
-  canvas_time_type.setFont(&FreeSansBold9pt7b);
-  canvas_time_type.setTextSize(1);
-  canvas_time_type.setCursor(1, 14);
-  canvas_time_type.setTextColor(colour(c));
-  canvas_time_type.print(text);
-  blit(canvas_time_type, 0, 0);
+  clearRegion(REGION_TYPE);
+  drawText(REGION_TYPE, STYLE_LABEL, c, text);
+  flush(REGION_TYPE);
 }
 
 static void clearLabel()
 {
-  canvas_time_type.fillScreen(0x0000);
-  blit(canvas_time_type, 0, 0);
+  clearAndFlush(REGION_TYPE);
+}
+
+static void redrawRoster(); // Defined with the roster code below
+
+// Prep: countdown for PREP_TIMER_SECS, then the label for PREP_LABEL_SECS, repeating.
+// The phase comes from the countdown itself, so it changes with the displayed seconds.
+static void drawPrepLabel(const TimeInfo &t, const SectionStyle &style)
+{
+  char text[8];
+  int total = ((t.timeStr[0] - '0') * 10 + (t.timeStr[1] - '0')) * 60 + (t.timeStr[2] - '0') * 10 + (t.timeStr[3] - '0');
+
+  if (total % (PREP_TIMER_SECS + PREP_LABEL_SECS) < PREP_LABEL_SECS)
+  {
+    drawLabel(style.label, style.labelColour);
+  }
+  else
+  {
+    snprintf(text, sizeof(text), "%.2s:%.2s", t.timeStr, t.timeStr + 2);
+    clearRegion(REGION_TYPE);
+    drawSteadyTextCentered(REGION_TYPE, STYLE_LABEL, style.bodyColour, text);
+    flush(REGION_TYPE);
+  }
 }
 
 // Section label at (0,0) and time block at (0,18)
@@ -138,22 +279,37 @@ static void drawSection(const TimeInfo &t)
 {
   const SectionStyle *style = findSectionStyle(t);
 
-  switch (style->labelKind)
+  if (style->prepLayout)
   {
-  case LabelKind::Text:
-    drawLabel(style->label, style->labelColour);
-    break;
-  case LabelKind::TimeOfDay:
-    drawLabel(t.timeOfDay, style->labelColour);
-    break;
-  case LabelKind::None:
-    clearLabel();
-    break;
+    drawPrepLabel(t, *style);
+  }
+  else
+  {
+    switch (style->labelKind)
+    {
+    case LabelKind::Text:
+      drawLabel(style->label, style->labelColour);
+      break;
+    case LabelKind::TimeOfDay:
+      drawLabel(t.timeOfDay, style->labelColour);
+      break;
+    case LabelKind::None:
+      clearLabel();
+      break;
+    }
   }
 
-  if (style->splash != nullptr)
+  if (style->prepLayout)
+  {
+    redrawRoster();
+  }
+  else if (style->splash != nullptr)
   {
     drawSplash(style->splash, style->bodyColour);
+  }
+  else if (t.hideClock)
+  {
+    clearAndFlush(REGION_TIME);
   }
   else
   {
@@ -164,30 +320,43 @@ static void drawSection(const TimeInfo &t)
 // Two lines of default-font text: line1 on top, task name below
 static void drawGroupTaskLines(const char *line1, const char *task)
 {
-  canvas_group_task.fillScreen(0x0000);
-  canvas_group_task.setFont();
-  canvas_group_task.setTextSize(1);
-  canvas_group_task.setCursor(0, 1);
-  canvas_group_task.setTextColor(colour(WHITE));
-  canvas_group_task.print(line1);
-  canvas_group_task.setCursor(0, 9);
-  canvas_group_task.print(task);
-  blit(canvas_group_task, 56, 0);
+  clearRegion(REGION_GROUP);
+  drawText(REGION_GROUP, STYLE_GROUP_LINE1, WHITE, line1);
+  drawText(REGION_GROUP, STYLE_GROUP_LINE2, WHITE, task);
+  flush(REGION_GROUP);
+}
+
+// "Flight n" at (56,0)
+static void drawFlightNumber(const TimeInfo &t)
+{
+  char line1[20];
+
+  snprintf(line1, sizeof(line1), "Flight %s", t.flight);
+  clearRegion(REGION_GROUP);
+  drawText(REGION_GROUP, STYLE_FLIGHT, WHITE, line1);
+  flush(REGION_GROUP);
 }
 
 // Round/group/flight and task name at (56,0)
 static void drawGroupTask(const TimeInfo &t)
 {
   char line1[40];
+  const SectionStyle *style = findSectionStyle(t);
 
   // Time of day (idle): blank
   if (strcmp(t.sc, SC_TIME_OF_DAY) == 0)
   {
-    canvas_group_task.fillScreen(0x0000);
-    blit(canvas_group_task, 56, 0);
+    clearAndFlush(REGION_GROUP);
   }
-  // Flight 1: always show "Round-n Group-x" and the task name
-  else if (strcmp(t.flight, "1") == 0)
+  // No-fly, working and landing: "Flight n" throughout, for every flight of the All Up
+  // task (Task C) and for later flights of other tasks
+  else if (style->flightNumber && strcmp(t.flight, "-") != 0 &&
+           (strcmp(t.flight, "1") != 0 || strncmp(t.task, TASK_ALL_UP, strlen(TASK_ALL_UP)) == 0))
+  {
+    drawFlightNumber(t);
+  }
+  // Prep, and flight 1: always show "Round-n Group-x" and the task name
+  else if (style->prepLayout || strcmp(t.flight, "1") == 0)
   {
     snprintf(line1, sizeof(line1), "Round-%s Group-%s", t.round, t.group);
     drawGroupTaskLines(line1, t.task);
@@ -201,19 +370,11 @@ static void drawGroupTask(const TimeInfo &t)
   }
   else if (t.timeStr[3] == '9')
   {
-    canvas_group_task.fillScreen(0x0000);
-    canvas_group_task.setFont(&FreeSansBold9pt7b);
-    canvas_group_task.setTextSize(1);
-    canvas_group_task.setCursor(10, 13);
-    canvas_group_task.setTextColor(colour(WHITE));
-    canvas_group_task.print("Flight ");
-    canvas_group_task.print(t.flight);
-    blit(canvas_group_task, 56, 0);
+    drawFlightNumber(t);
   }
   else
   {
-    canvas_group_task.fillScreen(0x0000);
-    blit(canvas_group_task, 56, 0);
+    clearAndFlush(REGION_GROUP);
   }
 }
 
@@ -248,19 +409,140 @@ void drawTime(const TimeInfo &t)
   drawSection(t);
 }
 
-void drawRoster(const char *const names[], int count)
+// Roster state. Names are copied because the pilot store can change while scrolling.
+static char rosterNames[ROSTER_MAX][ROSTER_NAME_LEN];
+static int rosterCount = 0;
+static int16_t rosterColX[(ROSTER_MAX + ROSTER_ROWS - 1) / ROSTER_ROWS]; // Column left edge in the strip
+static int16_t rosterColEnd[(ROSTER_MAX + ROSTER_ROWS - 1) / ROSTER_ROWS]; // Column right edge in the strip
+static int rosterPeriod = 1; // Strip length in pixels; one full scroll
+static bool rosterLoaded = false; // A roster has been received
+static uint32_t rosterStartMs = 0;
+static int rosterLastShift = -1;  // Shift of the frame last drawn
+
+// Draws the strip shifted left by shift pixels (0 <= shift < rosterPeriod),
+// with a second copy following so the list wraps around seamlessly
+static void drawRosterFrame(int shift)
 {
-  int y = 0;
-  canvas_time.fillScreen(0x0000);
-  canvas_time.setFont();
-  canvas_time.setTextSize(1);
-  canvas_time.setTextColor(colour(WHITE));
+  GFXcanvas16 &cv = REGION_TIME.canvas;
+
+  clearRegion(REGION_TIME);
+  cv.setTextWrap(false); // Otherwise text past the right edge wraps to the next line
+  for (int copy = 0; copy < 2; copy++)
+  {
+    int base = copy * rosterPeriod - shift;
+    for (int col = 0; col * ROSTER_ROWS < rosterCount; col++)
+    {
+      int x = base + rosterColX[col];
+      if (x >= cv.width())
+      {
+        break; // Columns are in ascending order, so the rest are off-screen too
+      }
+      if (base + rosterColEnd[col] <= 0)
+      {
+        continue;
+      }
+      for (int row = 0; row < ROSTER_ROWS; row++)
+      {
+        int i = col * ROSTER_ROWS + row;
+        if (i >= rosterCount)
+        {
+          break;
+        }
+        drawText(REGION_TIME, STYLE_ROSTER, WHITE, rosterNames[i], x, row * ROSTER_ROW_PITCH);
+      }
+    }
+  }
+  cv.setTextWrap(true);
+  flush(REGION_TIME);
+}
+
+bool rosterTick(bool endless)
+{
+  if (!rosterLoaded)
+  {
+    return false;
+  }
+
+  uint64_t offset = (uint64_t)(millis() - rosterStartMs) * ROSTER_SCROLL_PX_PER_S / 1000;
+  if (!endless && offset >= (uint64_t)rosterPeriod * ROSTER_PASSES)
+  {
+    return false;
+  }
+
+  int shift = (int)(offset % (uint64_t)rosterPeriod);
+  if (shift != rosterLastShift)
+  {
+    rosterLastShift = shift;
+    drawRosterFrame(shift);
+  }
+  return true;
+}
+
+// Draws the current roster frame, or a blank main block if no roster has been received
+static void redrawRoster()
+{
+  if (!rosterLoaded)
+  {
+    clearAndFlush(REGION_TIME);
+    return;
+  }
+  rosterLastShift = (int)(((uint64_t)(millis() - rosterStartMs) * ROSTER_SCROLL_PX_PER_S / 1000) % (uint64_t)rosterPeriod);
+  drawRosterFrame(rosterLastShift);
+}
+
+void rosterBegin(const char *const names[], int count, const char *label)
+{
+  if (count > ROSTER_MAX)
+  {
+    count = ROSTER_MAX;
+  }
+  if (count < 0)
+  {
+    count = 0;
+  }
+  rosterCount = count;
   for (int i = 0; i < count; i++)
   {
-    canvas_time.setCursor(2, y); // Default font: cursor is top-left of the text
-    canvas_time.print(names[i]);
-    y += 8;
+    strlcpy(rosterNames[i], names[i], ROSTER_NAME_LEN);
   }
-  drawLabel("Pilots", {0, 15, 15});
-  blit(canvas_time, 0, 18);
+
+  // Lay the names out in columns; each column is as wide as its widest name
+  GFXcanvas16 &cv = REGION_TIME.canvas;
+  cv.setTextWrap(false); // getTextBounds also wraps at the canvas width
+  cv.setFont(STYLE_ROSTER.font);
+  cv.setTextSize(STYLE_ROSTER.size);
+  int x = ROSTER_MARGIN_X;
+  for (int col = 0; col * ROSTER_ROWS < count; col++)
+  {
+    int width = 0;
+    for (int row = 0; row < ROSTER_ROWS; row++)
+    {
+      int i = col * ROSTER_ROWS + row;
+      if (i >= count)
+      {
+        break;
+      }
+      int16_t x1, y1;
+      uint16_t w, h;
+      cv.getTextBounds(rosterNames[i], 0, 0, &x1, &y1, &w, &h);
+      if (x1 + (int)w > width)
+      {
+        width = x1 + (int)w;
+      }
+    }
+    rosterColX[col] = x;
+    rosterColEnd[col] = x + width;
+    x += width + ROSTER_COL_GAP;
+  }
+  cv.setTextWrap(true);
+  rosterPeriod = x + ROSTER_LOOP_GAP;
+
+  if (label != nullptr)
+  {
+    drawLabel(label, {0, 15, 15});
+  }
+  rosterLoaded = true;
+  rosterStartMs = millis();
+  rosterLastShift = 0;
+  drawRosterFrame(0);
 }

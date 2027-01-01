@@ -4,10 +4,8 @@
 #include "pilots.h"
 #include "protocol_v2.h"
 
-// How long the pilot roster stays on screen before the time display is drawn again
-#define ROSTER_HOLD_MS 25000
+// True while the pilot roster is scrolling; the time display is drawn again once it ends
 static bool rosterHold = false;
-static uint32_t rosterHoldUntil = 0;
 
 // Latest timer state from a "time" packet. The countdown is not stored as text: it is
 // computed from the anchor each time it is needed, so it keeps running between packets.
@@ -32,6 +30,12 @@ static ClockState clk = {};
 // What was last drawn, so the display is only redrawn when something changes
 static TimeInfo lastDrawn;
 static bool haveDrawn = false;
+
+// Preparation time: the display shows the pilot roster instead of the big countdown
+static bool inPrep()
+{
+  return clk.valid && strcmp(clk.sc, "PT") == 0;
+}
 
 // Copies an int or string value as text; missing values and non-text become "-"
 static void copyIdOrDash(JsonVariantConst v, char *dst, size_t size)
@@ -126,15 +130,18 @@ static void buildTimeInfo(TimeInfo &t, uint32_t now)
     shown = 99 * 60 + 59;
   }
   snprintf(t.timeStr, sizeof(t.timeStr), "%02d%02d", (int)(shown / 60), (int)(shown % 60));
+
+  // Paused (except in prep): the frozen clock flashes, 0.5 s on then 0.5 s off. This changes
+  // the TimeInfo every 0.5 s, which makes protocolTick() redraw.
+  t.hideClock = !clk.running && strcmp(clk.sc, "PT") != 0 && (now / 500) % 2 == 1;
 }
 
-// Looks up the names for a p_list array, echoes them to Serial and draws them
+// Looks up the names for a p_list array and starts the roster
 static void showRoster(JsonArray pilotList)
 {
   const char *names[50];
   int count = 0;
 
-  Serial.println("Pilot List:");
   for (JsonVariant v : pilotList)
   {
     if (count >= (int)(sizeof(names) / sizeof(names[0])))
@@ -144,13 +151,11 @@ static void showRoster(JsonArray pilotList)
     int id = v.as<int>();
     const char *name = getPilotName(id);
 
-    Serial.print(id);
-    Serial.print(" -> ");
-    Serial.println(name);
-
     names[count++] = name;
   }
-  drawRoster(names, count);
+  // In prep the roster is the main display and the "Prep" label stays; otherwise it is a
+  // temporary "Pilots" screen
+  rosterBegin(names, count, inPrep() ? nullptr : "Pilots");
 }
 
 static void handlePacket(const char *json, uint32_t rxMs)
@@ -163,8 +168,6 @@ static void handlePacket(const char *json, uint32_t rxMs)
 
   if (error)
   {
-    Serial.print("deserializeJson() failed: ");
-    Serial.println(error.c_str());
     return;
   }
 
@@ -179,12 +182,12 @@ static void handlePacket(const char *json, uint32_t rxMs)
     }
   }
 
-  // p_list: draw the pilot names (and echo them to Serial), then hold the screen for 25 s
+  // p_list: scroll the pilot names. Outside prep the screen is held
+  // until the roster has scrolled its set number of times; in prep it scrolls until prep ends
   if (strcmp(type, "p_list") == 0)
   {
     showRoster(doc["d"].as<JsonArray>());
-    rosterHold = true;
-    rosterHoldUntil = millis() + ROSTER_HOLD_MS;
+    rosterHold = !inPrep();
     haveDrawn = false; // The roster replaced the time display
   }
 
@@ -204,15 +207,16 @@ void protocolProcess(const char *json, uint32_t rxMs)
 
 void protocolTick()
 {
-  if (!clk.valid)
+  bool prep = inPrep();
+  if (prep)
   {
-    return;
+    rosterHold = false; // Prep owns the roster display
   }
 
-  // While the roster is held the clock keeps running but nothing is drawn
+  // While a temporary roster scrolls the clock keeps running but nothing else is drawn
   if (rosterHold)
   {
-    if ((int32_t)(millis() - rosterHoldUntil) < 0)
+    if (rosterTick(false))
     {
       return;
     }
@@ -220,14 +224,23 @@ void protocolTick()
     haveDrawn = false;
   }
 
-  TimeInfo t;
-  buildTimeInfo(t, millis());
-  if (haveDrawn && memcmp(&t, &lastDrawn, sizeof(t)) == 0)
+  if (!clk.valid)
   {
     return;
   }
 
-  drawTime(t);
-  lastDrawn = t;
-  haveDrawn = true;
+  TimeInfo t;
+  buildTimeInfo(t, millis());
+  if (!haveDrawn || memcmp(&t, &lastDrawn, sizeof(t)) != 0)
+  {
+    drawTime(t);
+    lastDrawn = t;
+    haveDrawn = true;
+  }
+
+  // In prep the roster scrolls continuously, independently of the once-a-second redraw
+  if (prep)
+  {
+    rosterTick(true);
+  }
 }

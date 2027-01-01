@@ -13,6 +13,7 @@ struct TimeInfo
   char flight[4];
   char sc[3];        // Section code: "PT", "WT", "TD", ...
   char task[50];
+  bool hideClock;    // Paused: true during the "off" half of the flash, so the big clock is blank
 };
 
 // Initialises the panel chain and shows the "Superfly" splash
@@ -21,5 +22,12 @@ void displayBegin();
 // Draws round/group/flight, task name, section label and countdown
 void drawTime(const TimeInfo &t);
 
-// Draws the "Pilots" label and one name per line
-void drawRoster(const char *const names[], int count);
+// Starts the pilot roster: stores the names (copied), lays them out three per column and
+// starts scrolling right to left. If label is not null it is drawn in the section-label
+// area. Call rosterTick() to animate it.
+void rosterBegin(const char *const names[], int count, const char *label);
+
+// Advances the roster scroll and redraws when it moves. Returns false if no roster has been
+// received or, when endless is false, once it has scrolled its set number of passes.
+// With endless true it keeps scrolling and returns true.
+bool rosterTick(bool endless);

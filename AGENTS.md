@@ -20,7 +20,7 @@ Arduino/PlatformIO firmware for an Adafruit MatrixPortal ESP32-S3 driving a 5x2 
 
 ## Pitfalls
 
-- Never do slow work (drawing, JSON, delays) in the ESP-NOW callback; it runs in the Wi-Fi task. The 25 s roster hold is a timestamp that makes `time` packets be skipped, not a `delay()`.
+- Never do slow work (drawing, JSON, delays) in the ESP-NOW callback; it runs in the Wi-Fi task. The roster hold (scrolling until `rosterTick()` returns false) makes `time` packets be skipped, not a `delay()`.
 - Keep the callback copy-only (it also stamps `millis()` for the clock anchor); packets can reach 235 bytes, so queue slots must be at least 251 bytes.
 - The countdown colon is drawn as two `fillCircle` dots at (80,14) and (80,31) with `setTextSize(2)` and cursor (-5,44); the 4-digit `timeStr` has no colon. Keep these coordinates when changing the layout.
 - `TimeInfo` must be `memset` to zero before filling: `protocolTick()` compares instances with `memcmp` to decide whether to redraw.

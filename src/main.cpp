@@ -49,6 +49,33 @@ struct Pilot
 Pilot pilots[50];
 int pilotCount = 0;
 
+// Adds a pilot, or updates the name if the id is already stored. Ignored when full.
+void upsertPilot(int id, const char *name)
+{
+  Pilot *p = nullptr;
+  for (int i = 0; i < pilotCount; i++)
+  {
+    if (pilots[i].id == id)
+    {
+      p = &pilots[i];
+      break;
+    }
+  }
+
+  if (p == nullptr)
+  {
+    if (pilotCount >= (int)(sizeof(pilots) / sizeof(pilots[0])))
+    {
+      return;
+    }
+    p = &pilots[pilotCount++];
+    p->id = id;
+  }
+
+  strncpy(p->name, name, sizeof(p->name) - 1);
+  p->name[sizeof(p->name) - 1] = '\0';
+}
+
 MatrixPanel_I2S_DMA *matrix = nullptr;
 
 // Virtual 160x64 display built on top of the physical panel chain in setup()
@@ -373,18 +400,7 @@ void OnDataRecv(const esp_now_recv_info_t *info, const uint8_t *incomingData, in
   {
 
     JsonObject d = doc["d"];
-
-    int id = d["id"] | 0;
-    const char *name = d["name"] | "";
-
-    pilots[pilotCount].id = id;
-
-    strncpy(pilots[pilotCount].name, name,
-            sizeof(pilots[pilotCount].name) - 1);
-
-    pilots[pilotCount].name[sizeof(pilots[pilotCount].name) - 1] = '\0';
-
-    pilotCount++;
+    upsertPilot(d["id"] | 0, d["name"] | "");
   }
 
   // p_list: draw the pilot names (and echo them to Serial), then hold the screen for 25 s

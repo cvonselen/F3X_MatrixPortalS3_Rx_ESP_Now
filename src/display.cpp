@@ -67,8 +67,7 @@ static const TextStyle STYLE_CLOCK_MM = {&consolab32pt7b, 1, 5, 43};  // Spans x
 static const TextStyle STYLE_CLOCK_SS = {&consolab32pt7b, 1, 85, 43}; // Spans x=85..155
 static const TextStyle STYLE_LABEL = {&FreeSansBold9pt7b, 1, 1, 14};
 static const TextStyle STYLE_ANNOUNCE_TASK = {&FreeSansBold9pt7b, 1, 1, 12}; // Label font, 2 px higher
-static const TextStyle STYLE_GROUP_LINE1 = {nullptr, 1, 0, 1};
-static const TextStyle STYLE_GROUP_LINE2 = {nullptr, 1, 0, 9};
+static const TextStyle STYLE_GROUP_TEXT = {&FreeSansBold9pt7b, 1, 1, 12};
 static const TextStyle STYLE_FLIGHT = {&FreeSansBold9pt7b, 1, 10, 13};
 
 // Prep: the small countdown and the "Prep" label alternate in REGION_TYPE
@@ -545,13 +544,162 @@ static void drawSection(const TimeInfo &t)
   }
 }
 
-// Two lines of default-font text: line1 on top, task name below
+// Round/group and task name alternate in REGION_GROUP, one line at a time. Each cycle:
+//   1. round/group, held for GROUP_ROUNDGROUP_MS
+//   2. vertical scroll (the old line moves up and out while the new one rises in from below,
+//      like the Prep label) to the task name
+//   3. the task name: if wider than the region it pauses at its start, scrolls left to its end
+//      and pauses there (GROUP_TASK_PAUSE_MS each); if it fits it is held for GROUP_TASK_FIT_MS
+//   4. vertical scroll back to round/group
+// The lines are rendered into two off-screen images (the task image is redrawn as it scrolls
+// horizontally) and composed row by row into REGION_GROUP.
+static const uint32_t GROUP_ROUNDGROUP_MS = 5000;  // Round/group is shown this long
+static const uint32_t GROUP_SCROLL_MS = 300;       // Duration of each vertical scroll
+static const uint32_t GROUP_TASK_PAUSE_MS = 300;   // Pause before and after the task name scrolls
+static const uint32_t GROUP_TASK_FIT_MS = 3000;    // How long a task name that fits is shown
+static const uint32_t GROUP_TASK_PX_PER_S = 40;    // Horizontal scroll speed
+static Region GROUP_IMAGE_A(104, 17, 0, 0);        // Round/group; same size as REGION_GROUP
+static Region GROUP_IMAGE_B(104, 17, 0, 0);        // Task name
+static bool groupActive = false;                   // REGION_GROUP is showing the alternating lines
+static char groupText[2][50];                      // [0] round/group, [1] task name
+static int groupOverflow = 0;                      // Pixels the task name is wider than the region
+static uint32_t groupTaskMs = 0;                   // How long the task name phase lasts
+static int groupTaskShift = -1;                    // Shift the task image is drawn at; -1 = not drawn
+static uint32_t groupStartMs = 0;
+static int groupLastKey = -1;
+
+// Shows the 'to' image scrolled in from the 'from' image by offset rows (offset = height: 'to' only)
+static void drawGroupFrame(Region &fromImage, Region &toImage, int offset)
+{
+  const int w = REGION_GROUP.canvas.width();
+  const int h = REGION_GROUP.canvas.height();
+  uint16_t *dst = REGION_GROUP.canvas.getBuffer();
+  const uint16_t *from = fromImage.canvas.getBuffer();
+  const uint16_t *to = toImage.canvas.getBuffer();
+
+  for (int y = 0; y < h; y++)
+  {
+    int sy = y + offset;
+    const uint16_t *src = sy < h ? from + sy * w : to + (sy - h) * w;
+    memcpy(dst + y * w, src, (size_t)w * sizeof(uint16_t));
+  }
+  flush(REGION_GROUP);
+}
+
+// Draws the task name into its image, shifted left by shift pixels
+static void renderGroupTask(int shift)
+{
+  if (shift == groupTaskShift)
+  {
+    return;
+  }
+  groupTaskShift = shift;
+  clearRegion(GROUP_IMAGE_B);
+  GROUP_IMAGE_B.canvas.setTextWrap(false); // Long text is cut off at the edge instead of wrapping
+  drawText(GROUP_IMAGE_B, STYLE_GROUP_TEXT, WHITE, groupText[1], -shift);
+  GROUP_IMAGE_B.canvas.setTextWrap(true);
+}
+
+void groupTaskTick()
+{
+  // Without a task name there is nothing to alternate with
+  if (!groupActive || groupText[1][0] == '\0')
+  {
+    return;
+  }
+
+  const int h = REGION_GROUP.canvas.height();
+  const uint32_t period = GROUP_ROUNDGROUP_MS + 2 * GROUP_SCROLL_MS + groupTaskMs;
+  const uint32_t e = (millis() - groupStartMs) % period;
+
+  Region *from = &GROUP_IMAGE_A;
+  Region *to = &GROUP_IMAGE_A;
+  int offset = h;    // Rows scrolled; h shows 'to' only
+  int shift = 0;     // Horizontal shift of the task image
+  int phase;
+  int value;         // What changes within the phase, to tell when to redraw
+
+  if (e < GROUP_ROUNDGROUP_MS)
+  {
+    phase = 0;
+    value = 0;
+  }
+  else if (e < GROUP_ROUNDGROUP_MS + GROUP_SCROLL_MS)
+  {
+    phase = 1; // Round/group scrolls out, task name (at its start) scrolls in
+    offset = (int)((e - GROUP_ROUNDGROUP_MS) * h / GROUP_SCROLL_MS);
+    value = offset;
+    to = &GROUP_IMAGE_B;
+  }
+  else if (e < GROUP_ROUNDGROUP_MS + GROUP_SCROLL_MS + groupTaskMs)
+  {
+    phase = 2; // Task name: pause, scroll horizontally, pause
+    uint32_t t = e - GROUP_ROUNDGROUP_MS - GROUP_SCROLL_MS;
+    if (groupOverflow > 0 && t > GROUP_TASK_PAUSE_MS)
+    {
+      shift = (int)((t - GROUP_TASK_PAUSE_MS) * GROUP_TASK_PX_PER_S / 1000);
+      if (shift > groupOverflow)
+      {
+        shift = groupOverflow;
+      }
+    }
+    value = shift;
+    from = &GROUP_IMAGE_B;
+    to = &GROUP_IMAGE_B;
+  }
+  else
+  {
+    phase = 3; // Task name (at its end) scrolls out, round/group scrolls in
+    offset = (int)((e - GROUP_ROUNDGROUP_MS - GROUP_SCROLL_MS - groupTaskMs) * h / GROUP_SCROLL_MS);
+    value = offset;
+    shift = groupOverflow;
+    from = &GROUP_IMAGE_B;
+  }
+
+  int key = phase * 1000 + value;
+  if (key != groupLastKey)
+  {
+    groupLastKey = key;
+    if (phase != 0)
+    {
+      renderGroupTask(shift);
+    }
+    drawGroupFrame(*from, *to, offset);
+  }
+}
+
+// Starts alternating between line1 and task, or keeps going if they are unchanged
 static void drawGroupTaskLines(const char *line1, const char *task)
 {
-  clearRegion(REGION_GROUP);
-  drawText(REGION_GROUP, STYLE_GROUP_LINE1, WHITE, line1);
-  drawText(REGION_GROUP, STYLE_GROUP_LINE2, WHITE, task);
-  flush(REGION_GROUP);
+  if (groupActive && strcmp(line1, groupText[0]) == 0 && strcmp(task, groupText[1]) == 0)
+  {
+    return;
+  }
+
+  strlcpy(groupText[0], line1, sizeof(groupText[0]));
+  strlcpy(groupText[1], task, sizeof(groupText[1]));
+
+  clearRegion(GROUP_IMAGE_A);
+  GROUP_IMAGE_A.canvas.setTextWrap(false);
+  drawText(GROUP_IMAGE_A, STYLE_GROUP_TEXT, WHITE, groupText[0]);
+  GROUP_IMAGE_A.canvas.setTextWrap(true);
+
+  groupOverflow = steadyWidth(STYLE_GROUP_TEXT, groupText[1]) - REGION_GROUP.canvas.width();
+  if (groupOverflow > 0)
+  {
+    groupTaskMs = GROUP_TASK_PAUSE_MS + (uint32_t)groupOverflow * 1000 / GROUP_TASK_PX_PER_S + GROUP_TASK_PAUSE_MS;
+  }
+  else
+  {
+    groupOverflow = 0;
+    groupTaskMs = GROUP_TASK_FIT_MS;
+  }
+  groupTaskShift = -1;
+
+  groupActive = true;
+  groupStartMs = millis();
+  groupLastKey = 0;
+  drawGroupFrame(GROUP_IMAGE_A, GROUP_IMAGE_A, REGION_GROUP.canvas.height());
 }
 
 // "Flight n" at (56,0)
@@ -559,6 +707,7 @@ static void drawFlightNumber(const TimeInfo &t)
 {
   char line1[20];
 
+  groupActive = false;
   snprintf(line1, sizeof(line1), "Flight %s", t.flight);
   clearRegion(REGION_GROUP);
   drawText(REGION_GROUP, STYLE_FLIGHT, WHITE, line1);
@@ -574,6 +723,7 @@ static void drawGroupTask(const TimeInfo &t)
   // Time of day (idle): blank
   if (strcmp(t.sc, SC_TIME_OF_DAY) == 0)
   {
+    groupActive = false;
     clearAndFlush(REGION_GROUP);
   }
   // No-fly, working and landing: "Flight n" throughout, for every flight of the All Up
@@ -583,17 +733,17 @@ static void drawGroupTask(const TimeInfo &t)
   {
     drawFlightNumber(t);
   }
-  // Prep, and flight 1: always show "Round-n Group-x" and the task name
+  // Prep, and flight 1: always alternate "RO-n GR-x" and the task name
   else if (style->prepLayout || strcmp(t.flight, "1") == 0)
   {
-    snprintf(line1, sizeof(line1), "Round-%s Group-%s", t.round, t.group);
+    snprintf(line1, sizeof(line1), "RO-%s GR-%s", t.round, t.group);
     drawGroupTaskLines(line1, t.task);
   }
   // Later flights: alternate by the last seconds digit:
-  // 4 = "RO-n GR-x FL-n" + task name, 9 = "Flight n", otherwise blank
+  // 4 = "RO-n GR-x" and the task name, 9 = "Flight n", otherwise blank
   else if (t.timeStr[3] == '4')
   {
-    snprintf(line1, sizeof(line1), "RO-%s GR-%s FL-%s", t.round, t.group, t.flight);
+    snprintf(line1, sizeof(line1), "RO-%s GR-%s", t.round, t.group);
     drawGroupTaskLines(line1, t.task);
   }
   else if (t.timeStr[3] == '9')
@@ -602,6 +752,7 @@ static void drawGroupTask(const TimeInfo &t)
   }
   else
   {
+    groupActive = false;
     clearAndFlush(REGION_GROUP);
   }
 }
@@ -666,6 +817,7 @@ void drawTime(const TimeInfo &t)
 
   if (findSectionStyle(t)->announceLayout)
   {
+    groupActive = false;
     drawAnnounceTop(t.task);
   }
   else

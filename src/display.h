@@ -37,6 +37,10 @@ void drawStatusPixel(int percent);
 // Advances the vertical scroll between section types; does nothing when none is running
 void sectionScrollTick();
 
+// Advances the alternation of the round/group and task-name lines; does nothing when they are
+// not being shown
+void groupTaskTick();
+
 // Advances the scrolling task name of the Announcement section; does nothing in other sections
 void announceTick();
 

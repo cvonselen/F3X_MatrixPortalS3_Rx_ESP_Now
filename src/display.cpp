@@ -65,9 +65,14 @@ static const int ANNOUNCE_PAIR_GAP = 8; // Blank pixels between the round and gr
 // the colon (CLOCK_LAYOUT.colonX) should sit midway between the end of MM and the start of SS.
 static const TextStyle STYLE_CLOCK_MM = {&consolab32pt7b, 1, 5, 43};  // Spans x=5..75
 static const TextStyle STYLE_CLOCK_SS = {&consolab32pt7b, 1, 85, 43}; // Spans x=85..155
-static const TextStyle STYLE_LABEL = {&FreeSansBold9pt7b, 1, 1, 14};
-static const TextStyle STYLE_ANNOUNCE_TASK = {&FreeSansBold9pt7b, 1, 1, 12}; // Label font, 2 px higher
-static const TextStyle STYLE_GROUP_TEXT = {&FreeSansBold9pt7b, 1, 1, 12};
+// Top row text (section label, Prep small countdown, round/group and task name): FreeSansBold 9pt.
+// Proportional, so how many characters fit depends on the text. Consolas alternatives:
+// consolab9pt7b {0, 12} at 10 px per character, consola8pt7b {0, 13} at 9 px per character.
+static const TextStyle STYLE_LABEL = {&FreeSansBold9pt7b, 1, 1, 12};
+// For labels longer than 5 characters ("Pilots")
+static const TextStyle STYLE_LABEL_SMALL = STYLE_LABEL;
+static const TextStyle STYLE_ANNOUNCE_TASK = STYLE_LABEL;
+static const TextStyle STYLE_GROUP_TEXT = STYLE_LABEL;
 static const TextStyle STYLE_FLIGHT = {&FreeSansBold9pt7b, 1, 10, 13};
 
 // Pilot roster: names in columns of ROSTER_ROWS, scrolled right to left.
@@ -390,10 +395,10 @@ static void drawClock(const TimeInfo &t, const Rgb &c)
   flush(REGION_TIME);
 }
 
-static void drawLabel(const char *text, const Rgb &c)
+static void drawLabel(const char *text, const Rgb &c, const TextStyle &style = STYLE_LABEL)
 {
   clearRegion(REGION_TYPE);
-  drawText(REGION_TYPE, STYLE_LABEL, c, text);
+  drawText(REGION_TYPE, style, c, text);
   flush(REGION_TYPE);
 }
 
@@ -1079,7 +1084,7 @@ void rosterBegin(const char *const names[], int count, const char *label)
 
   if (label != nullptr)
   {
-    drawLabel(label, {0, 15, 15});
+    drawLabel(label, {0, 15, 15}, STYLE_LABEL_SMALL);
   }
   rosterLoaded = true;
   rosterStartMs = millis();

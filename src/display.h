@@ -22,6 +22,10 @@ void displayBegin();
 // Draws round/group/flight, task name, section label and countdown
 void drawTime(const TimeInfo &t);
 
+// Sets the link-health pixel in the top right corner: 0 = red (no packets), 100 = green (all
+// expected packets received). It is kept when regions are redrawn.
+void drawStatusPixel(int percent);
+
 // Advances the scrolling task name of the Announcement section; does nothing in other sections
 void announceTick();
 

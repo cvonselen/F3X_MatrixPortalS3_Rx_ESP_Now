@@ -157,10 +157,16 @@ static void clearRegion(Region &r)
   r.canvas.fillScreen(0x0000);
 }
 
+// Link-health pixel in the top right corner, drawn over whatever the regions blit there
+static const int16_t STATUS_PIXEL_X = 159;
+static const int16_t STATUS_PIXEL_Y = 0;
+static uint16_t statusColour = 0x0000;
+
 // Copy the region's canvas to the display
 static void flush(Region &r)
 {
   dma_display->drawRGBBitmap(r.x, r.y, r.canvas.getBuffer(), r.canvas.width(), r.canvas.height());
+  dma_display->drawPixel(STATUS_PIXEL_X, STATUS_PIXEL_Y, statusColour);
 }
 
 static void clearAndFlush(Region &r)
@@ -513,6 +519,23 @@ void displayBegin()
   dma_display = new VirtualMatrixPanel((*matrix), NUM_ROWS, NUM_COLS, PANEL_RES_X, PANEL_RES_Y, VIRTUAL_MATRIX_CHAIN_TYPE);
 
   drawSplash("Superfly", WHITE);
+}
+
+void drawStatusPixel(int percent)
+{
+  if (percent < 0)
+  {
+    percent = 0;
+  }
+  if (percent > 100)
+  {
+    percent = 100;
+  }
+  // Red at 0, yellow at 50, green at 100 (each channel is full from its half-way point up)
+  int r = (100 - percent) * 30 / 100;
+  int g = percent * 30 / 100;
+  statusColour = dma_display->color444(r > 15 ? 15 : r, g > 15 ? 15 : g, 0);
+  dma_display->drawPixel(STATUS_PIXEL_X, STATUS_PIXEL_Y, statusColour);
 }
 
 void drawTime(const TimeInfo &t)

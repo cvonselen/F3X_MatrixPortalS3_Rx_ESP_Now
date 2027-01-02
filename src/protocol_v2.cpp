@@ -37,6 +37,76 @@ static bool inPrep()
   return clk.valid && strcmp(clk.sc, "PT") == 0;
 }
 
+// Link health: "time" packets received against the number expected, over the last
+// LINK_WINDOW_S complete seconds. The expected rate is the host's current rate (running: a
+// ~3 Hz stream plus second boundaries; paused, time of day and announcement: 1 Hz) and is
+// fixed per second as it starts, so a change of state does not distort the whole window.
+static const int LINK_WINDOW_S = 10;
+static const int LINK_RATE_RUNNING = 3; // Packets per second
+static const int LINK_RATE_IDLE = 1;
+static const int LINK_SLOTS = LINK_WINDOW_S + 1; // The window plus the current, partial second
+static uint16_t linkRx[LINK_SLOTS];
+static uint16_t linkExpected[LINK_SLOTS];
+static uint32_t linkSecond = 0;
+static bool linkStarted = false;
+
+static void linkStartSecond(uint32_t sec)
+{
+  linkSecond = sec;
+  linkRx[sec % LINK_SLOTS] = 0;
+  linkExpected[sec % LINK_SLOTS] = clk.running ? LINK_RATE_RUNNING : LINK_RATE_IDLE;
+}
+
+// Moves to the second containing now; returns true if a new second has started
+static bool linkRoll(uint32_t now)
+{
+  uint32_t sec = now / 1000;
+
+  if (!linkStarted)
+  {
+    memset(linkRx, 0, sizeof(linkRx));
+    memset(linkExpected, 0, sizeof(linkExpected));
+    linkStarted = true;
+    linkStartSecond(sec);
+    return true;
+  }
+  if (sec == linkSecond)
+  {
+    return false;
+  }
+  if (sec - linkSecond > (uint32_t)LINK_SLOTS) // Long gap (or millis() wrapped): start over
+  {
+    memset(linkRx, 0, sizeof(linkRx));
+    memset(linkExpected, 0, sizeof(linkExpected));
+    linkStartSecond(sec);
+    return true;
+  }
+  while (linkSecond != sec)
+  {
+    linkStartSecond(linkSecond + 1);
+  }
+  return true;
+}
+
+// Percentage of expected packets received in the last complete seconds; 0 until one has passed
+static int linkPercent()
+{
+  uint32_t rx = 0;
+  uint32_t expected = 0;
+
+  for (int k = 1; k <= LINK_WINDOW_S; k++)
+  {
+    uint32_t slot = (linkSecond + LINK_SLOTS - k) % LINK_SLOTS;
+    rx += linkRx[slot];
+    expected += linkExpected[slot];
+  }
+  if (expected == 0)
+  {
+    return 0;
+  }
+  return rx >= expected ? 100 : (int)(rx * 100 / expected);
+}
+
 // Copies an int or string value as text; missing values and non-text become "-"
 static void copyIdOrDash(JsonVariantConst v, char *dst, size_t size)
 {
@@ -194,6 +264,8 @@ static void handlePacket(const char *json, uint32_t rxMs)
   // time: re-anchor the clock; protocolTick() draws it
   if (strcmp(type, "time") == 0)
   {
+    linkRoll(millis());
+    linkRx[linkSecond % LINK_SLOTS]++;
     handleTime(doc["d"].as<JsonObject>(), rxMs);
   }
 }
@@ -207,6 +279,11 @@ void protocolProcess(const char *json, uint32_t rxMs)
 
 void protocolTick()
 {
+  if (linkRoll(millis()))
+  {
+    drawStatusPixel(linkPercent());
+  }
+
   bool prep = inPrep();
   if (prep)
   {

@@ -294,6 +294,8 @@ void protocolProcess(const char *json, uint32_t rxMs)
 
 void protocolTick()
 {
+  sectionScrollTick(); // Before the roster hold, which returns early
+
   if (linkRoll(millis()))
   {
     drawStatusPixel(linkPercent());

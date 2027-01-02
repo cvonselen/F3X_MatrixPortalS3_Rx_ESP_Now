@@ -34,6 +34,9 @@ void drawTime(const TimeInfo &t);
 // expected packets received). It is kept when regions are redrawn.
 void drawStatusPixel(int percent);
 
+// Advances the vertical scroll between section types; does nothing when none is running
+void sectionScrollTick();
+
 // Advances the scrolling task name of the Announcement section; does nothing in other sections
 void announceTick();
 

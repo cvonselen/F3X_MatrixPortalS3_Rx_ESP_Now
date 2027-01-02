@@ -30,6 +30,21 @@ static Region REGION_TYPE(56, 17, 0, 0);    // Section label (Work, Prep, ...)
 static Region REGION_GROUP(104, 17, 56, 0); // Round/group/flight and task name
 static Region REGION_TOP(160, 17, 0, 0);    // Whole top row (Announcement: scrolling task name)
 
+// Copy of everything flushed to the display, so a section transition can scroll the new screen
+// in while the old one (screenOld) scrolls out
+static GFXcanvas16 screenShadow(160, 64);
+static GFXcanvas16 screenOld(160, 64);
+
+// Section transition: a vertical scroll. While it runs, flush() only updates screenShadow, and
+// sectionScrollTick() draws the display: the old screen moves down and off while the new one
+// moves in from the top.
+static const uint32_t SECTION_SCROLL_MS = 400; // Duration of the scroll
+static bool sectionScrolling = false;
+static bool scrollDirty = false; // Something was flushed during the scroll
+static int scrollOffset = -1;    // Rows the screens have moved so far (0 = old only, height = new only)
+static uint32_t scrollStartMs = 0;
+static char lastSection[3] = ""; // Section code last drawn; empty until the first draw
+
 // Font, size and position of a piece of text within a Region.
 // font == nullptr selects the built-in font, whose (x,y) is the text's top-left;
 // for GFX fonts (x,y) is the BASE LINE.
@@ -162,11 +177,77 @@ static const int16_t STATUS_PIXEL_X = 159;
 static const int16_t STATUS_PIXEL_Y = 0;
 static uint16_t statusColour = 0x0000;
 
-// Copy the region's canvas to the display
+// Copy the region's canvas to the display (during a section scroll, only to the shadow copy)
 static void flush(Region &r)
 {
-  dma_display->drawRGBBitmap(r.x, r.y, r.canvas.getBuffer(), r.canvas.width(), r.canvas.height());
+  const int w = r.canvas.width();
+  const int sw = screenShadow.width();
+  for (int y = 0; y < r.canvas.height(); y++)
+  {
+    memcpy(screenShadow.getBuffer() + (r.y + y) * sw + r.x, r.canvas.getBuffer() + y * w, (size_t)w * sizeof(uint16_t));
+  }
+  if (sectionScrolling)
+  {
+    scrollDirty = true;
+    return;
+  }
+  dma_display->drawRGBBitmap(r.x, r.y, r.canvas.getBuffer(), w, r.canvas.height());
   dma_display->drawPixel(STATUS_PIXEL_X, STATUS_PIXEL_Y, statusColour);
+}
+
+// Draws the display with the screens moved down by offset rows: the new screen's bottom rows
+// fill the top, the old screen's top rows the rest
+static void drawScrollFrame(int offset)
+{
+  const int w = screenShadow.width();
+  const int h = screenShadow.height();
+
+  if (offset > 0)
+  {
+    dma_display->drawRGBBitmap(0, 0, screenShadow.getBuffer() + (h - offset) * w, w, offset);
+  }
+  if (offset < h)
+  {
+    dma_display->drawRGBBitmap(0, offset, screenOld.getBuffer(), w, h - offset);
+  }
+  dma_display->drawPixel(STATUS_PIXEL_X, STATUS_PIXEL_Y, statusColour);
+}
+
+// Starts scrolling from what is on the display now; the caller then draws the new screen
+static void sectionScrollBegin()
+{
+  if (!sectionScrolling) // A scroll already running just carries on towards the newest screen
+  {
+    memcpy(screenOld.getBuffer(), screenShadow.getBuffer(), (size_t)screenShadow.width() * screenShadow.height() * sizeof(uint16_t));
+    sectionScrolling = true;
+    scrollDirty = false;
+    scrollOffset = 0;
+    scrollStartMs = millis();
+  }
+}
+
+void sectionScrollTick()
+{
+  if (!sectionScrolling)
+  {
+    return;
+  }
+
+  const int h = screenShadow.height();
+  uint32_t elapsed = millis() - scrollStartMs;
+  int offset = elapsed >= SECTION_SCROLL_MS ? h : (int)(elapsed * h / SECTION_SCROLL_MS);
+
+  if (offset >= h)
+  {
+    sectionScrolling = false;
+  }
+  // Redraw when the scroll has moved, or the new screen changed meanwhile (scrolling text, digit roll)
+  if (offset != scrollOffset || scrollDirty)
+  {
+    drawScrollFrame(offset);
+  }
+  scrollDirty = false;
+  scrollOffset = offset;
 }
 
 static void clearAndFlush(Region &r)
@@ -575,6 +656,13 @@ void drawTime(const TimeInfo &t)
     drawClock(t, findSectionStyle(t)->bodyColour);
     return;
   }
+
+  // A different section type than the one on screen: scroll to it (not from the splash at start-up)
+  if (lastSection[0] != '\0' && strcmp(t.sc, lastSection) != 0)
+  {
+    sectionScrollBegin();
+  }
+  strlcpy(lastSection, t.sc, sizeof(lastSection));
 
   if (findSectionStyle(t)->announceLayout)
   {

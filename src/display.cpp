@@ -213,8 +213,8 @@ static int16_t steadyWidth(const TextStyle &s, const char *text)
   return w;
 }
 
-// Like drawText; dx shifts the style's x, which is the left edge of the first cell
-static void drawSteadyText(Region &r, const TextStyle &s, const Rgb &c, const char *text, int16_t dx = 0)
+// Like drawText; dx shifts the style's x, which is the left edge of the first cell; dy shifts y
+static void drawSteadyText(Region &r, const TextStyle &s, const Rgb &c, const char *text, int16_t dx = 0, int16_t dy = 0)
 {
   for (; *text; text++)
   {
@@ -224,7 +224,7 @@ static void drawSteadyText(Region &r, const TextStyle &s, const Rgb &c, const ch
       continue;
     }
     char one[2] = {*text, '\0'};
-    drawText(r, s, c, one, dx + (g->xAdvance - g->width) / 2 - g->xOffset);
+    drawText(r, s, c, one, dx + (g->xAdvance - g->width) / 2 - g->xOffset, dy);
     dx += g->xAdvance;
   }
 }
@@ -271,16 +271,45 @@ static void drawRoundGroup(const TimeInfo &t, const Rgb &c)
   flush(REGION_TIME);
 }
 
-// Countdown digits with the colon drawn as two dots
-static void drawClock(const char *timeStr, const Rgb &c)
+// Distance between a rolling digit and the next one above it: the 42 px digit plus a gap. More
+// than the 46 px region height minus the digit top, so the new digit starts fully out of view.
+static const int CLOCK_ROLL_PITCH = 50;
+
+// How far (in pixels, eased) the digits have rolled at this step of the transition
+static int clockRollOffset(int step)
+{
+  int32_t den = CLOCK_ROLL_STEPS + 1;
+  int32_t num = step;
+  // smoothstep: p * p * (3 - 2p) with p = num / den
+  return (int)(num * num * (3 * den - 2 * num) * CLOCK_ROLL_PITCH / (den * den * den));
+}
+
+// Countdown digits with the colon drawn as two dots. A digit that is about to change (nextTimeStr)
+// is drawn part-way through its roll while t.rollStep > 0.
+static void drawClock(const TimeInfo &t, const Rgb &c)
 {
   clearRegion(REGION_TIME);
   REGION_TIME.canvas.fillCircle(CLOCK_LAYOUT.colonX, CLOCK_LAYOUT.dotBottomY, CLOCK_LAYOUT.dotRadius, colour(c));
   REGION_TIME.canvas.fillCircle(CLOCK_LAYOUT.colonX, CLOCK_LAYOUT.dotTopY, CLOCK_LAYOUT.dotRadius, colour(c));
-  char mm[3] = {timeStr[0], timeStr[1], '\0'};
-  char ss[3] = {timeStr[2], timeStr[3], '\0'};
-  drawSteadyText(REGION_TIME, STYLE_CLOCK_MM, c, mm);
-  drawSteadyText(REGION_TIME, STYLE_CLOCK_SS, c, ss);
+
+  const int cellWidth = glyphFor(STYLE_CLOCK_MM.font, '0')->xAdvance;
+  const int rolled = t.rollStep > 0 ? clockRollOffset(t.rollStep) : 0;
+  for (int i = 0; i < 4; i++)
+  {
+    const TextStyle &s = i < 2 ? STYLE_CLOCK_MM : STYLE_CLOCK_SS;
+    int16_t cell = (i % 2) * cellWidth;
+    char now[2] = {t.timeStr[i], '\0'};
+    if (rolled > 0 && t.nextTimeStr[i] != t.timeStr[i])
+    {
+      char next[2] = {t.nextTimeStr[i], '\0'};
+      drawSteadyText(REGION_TIME, s, c, now, cell, rolled);
+      drawSteadyText(REGION_TIME, s, c, next, cell, rolled - CLOCK_ROLL_PITCH);
+    }
+    else
+    {
+      drawSteadyText(REGION_TIME, s, c, now, cell);
+    }
+  }
   flush(REGION_TIME);
 }
 
@@ -431,7 +460,7 @@ static void drawSection(const TimeInfo &t)
   }
   else
   {
-    drawClock(t.timeStr, style->bodyColour);
+    drawClock(t, style->bodyColour);
   }
 }
 
@@ -540,6 +569,13 @@ void drawStatusPixel(int percent)
 
 void drawTime(const TimeInfo &t)
 {
+  // Roll frames only change the big digits; the rest was drawn at the start of the second
+  if (t.rollStep > 0)
+  {
+    drawClock(t, findSectionStyle(t)->bodyColour);
+    return;
+  }
+
   if (findSectionStyle(t)->announceLayout)
   {
     drawAnnounceTop(t.task);

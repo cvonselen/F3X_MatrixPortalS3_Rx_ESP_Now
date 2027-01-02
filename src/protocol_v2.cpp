@@ -176,6 +176,7 @@ static void buildTimeInfo(TimeInfo &t, uint32_t now)
   }
 
   int32_t slot;
+  int32_t toNext = 0; // Milliseconds until slot changes, while running
   if (clk.running)
   {
     int32_t remaining = clk.anchorRm - (int32_t)(now - clk.anchorMs);
@@ -184,6 +185,10 @@ static void buildTimeInfo(TimeInfo &t, uint32_t now)
       remaining = 0;
     }
     slot = (remaining + 999) / 1000; // Round up, as the host does
+    if (slot >= 1)
+    {
+      toNext = remaining - (slot - 1) * 1000; // 1..1000
+    }
   }
   else
   {
@@ -200,6 +205,16 @@ static void buildTimeInfo(TimeInfo &t, uint32_t now)
     shown = 99 * 60 + 59;
   }
   snprintf(t.timeStr, sizeof(t.timeStr), "%02d%02d", (int)(shown / 60), (int)(shown % 60));
+
+  // Running (except in prep, which has no big clock): in the last CLOCK_ROLL_MS before the
+  // digits change, describe the roll so it finishes just as the new digits are due. Each step
+  // changes the TimeInfo, which makes protocolTick() redraw.
+  int32_t raw = slot + clk.offset;
+  if (toNext > 0 && toNext <= CLOCK_ROLL_MS && strcmp(clk.sc, "PT") != 0 && raw >= 1 && raw <= 99 * 60 + 59)
+  {
+    snprintf(t.nextTimeStr, sizeof(t.nextTimeStr), "%02d%02d", (int)((raw - 1) / 60), (int)((raw - 1) % 60));
+    t.rollStep = 1 + (CLOCK_ROLL_MS - toNext) * CLOCK_ROLL_STEPS / CLOCK_ROLL_MS;
+  }
 
   // Paused (except in prep): the frozen clock flashes, 0.5 s on then 0.5 s off. This changes
   // the TimeInfo every 0.5 s, which makes protocolTick() redraw.

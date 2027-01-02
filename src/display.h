@@ -2,12 +2,20 @@
 
 #include <Arduino.h>
 
+// Big countdown: each digit that is about to change rolls out downwards while the next one rolls
+// in from above. It starts CLOCK_ROLL_MS before the second changes and ends exactly when the
+// new digit is due, in CLOCK_ROLL_STEPS frames.
+static const int CLOCK_ROLL_MS = 250;
+static const int CLOCK_ROLL_STEPS = 10;
+
 // What is shown for one "time" update, as used for drawing.
 // Must be zero-initialised (memset) so two instances can be compared with memcmp.
 struct TimeInfo
 {
   char timeOfDay[7]; // "HH:MM", time-of-day section only
   char timeStr[5];   // "MMSS" countdown digits, no colon
+  char nextTimeStr[5]; // "MMSS" one second on, only valid while rollStep > 0
+  uint8_t rollStep;    // 0 = no roll; 1..CLOCK_ROLL_STEPS = how far the digits have rolled
   char round[4];
   char group[4];
   char flight[4];

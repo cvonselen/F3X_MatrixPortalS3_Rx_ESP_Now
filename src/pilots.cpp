@@ -9,6 +9,7 @@ struct Pilot
 
 static Pilot pilots[50];
 static int pilotCount = 0;
+static int pilotNext = 0; // Slot to recycle next once the store is full (oldest first)
 
 void upsertPilot(int id, const char *name)
 {
@@ -24,11 +25,17 @@ void upsertPilot(int id, const char *name)
 
   if (p == nullptr)
   {
-    if (pilotCount >= (int)(sizeof(pilots) / sizeof(pilots[0])))
+    const int capacity = (int)(sizeof(pilots) / sizeof(pilots[0]));
+    if (pilotCount < capacity)
     {
-      return;
+      p = &pilots[pilotCount++];
     }
-    p = &pilots[pilotCount++];
+    else
+    {
+      // Full: recycle the oldest entry so new pilots (a new event) are not lost forever
+      p = &pilots[pilotNext];
+      pilotNext = (pilotNext + 1) % capacity;
+    }
     p->id = id;
   }
 

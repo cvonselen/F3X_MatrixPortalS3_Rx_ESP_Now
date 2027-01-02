@@ -104,6 +104,7 @@ struct Rgb
 };
 
 static const Rgb WHITE = {15, 15, 15};
+static const Rgb ANNOUNCE_LABEL_COLOUR = {0, 15, 0}; // Announcement R and G letters; the values use the section colour
 
 enum class LabelKind : uint8_t
 {
@@ -342,7 +343,7 @@ static void drawRoundGroup(const TimeInfo &t, const Rgb &c)
   REGION_TIME.canvas.setTextWrap(false);
   for (int i = 0; i < 4; i++)
   {
-    drawText(REGION_TIME, *styles[i], c, parts[i], x);
+    drawText(REGION_TIME, *styles[i], i % 2 == 0 ? ANNOUNCE_LABEL_COLOUR : c, parts[i], x);
     x += steadyWidth(*styles[i], parts[i]);
     if (i == 1)
     {

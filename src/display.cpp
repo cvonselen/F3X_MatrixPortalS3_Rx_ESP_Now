@@ -829,6 +829,12 @@ static void drawFlightNumber(const TimeInfo &t)
   flush(REGION_GROUP);
 }
 
+// "R: n Gr: x"; a multi-digit round drops the space after "R:" so the line still fits the region
+static void formatRoundGroup(char *dst, size_t size, const TimeInfo &t)
+{
+  snprintf(dst, size, strlen(t.round) > 1 ? "R:%s Gr: %s" : "R: %s Gr: %s", t.round, t.group);
+}
+
 // Round/group/flight and task name at (56,0)
 static void drawGroupTask(const TimeInfo &t)
 {
@@ -848,17 +854,17 @@ static void drawGroupTask(const TimeInfo &t)
   {
     drawFlightNumber(t);
   }
-  // Prep, and flight 1: always alternate "RO-n GR-x" and the task name
+  // Prep, and flight 1: always alternate "R: n Gr: x" and the task name
   else if (style->prepLayout || strcmp(t.flight, "1") == 0)
   {
-    snprintf(line1, sizeof(line1), "RO-%s GR-%s", t.round, t.group);
+    formatRoundGroup(line1, sizeof(line1), t);
     drawGroupTaskLines(line1, t.task);
   }
   // Later flights: alternate by the last seconds digit:
-  // 4 = "RO-n GR-x" and the task name, 9 = "Flight n", otherwise blank
+  // 4 = "R: n Gr: x" and the task name, 9 = "Flight n", otherwise blank
   else if (t.timeStr[3] == '4')
   {
-    snprintf(line1, sizeof(line1), "RO-%s GR-%s", t.round, t.group);
+    formatRoundGroup(line1, sizeof(line1), t);
     drawGroupTaskLines(line1, t.task);
   }
   else if (t.timeStr[3] == '9')

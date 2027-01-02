@@ -48,12 +48,13 @@ void announceTick();
 // when no transition is running
 void prepLabelTick();
 
-// Starts the pilot roster: stores the names (copied), lays them out three per column and
-// starts scrolling right to left. If label is not null it is drawn in the section-label
-// area. Call rosterTick() to animate it.
+// Starts the pilot roster: stores the names (copied) and lays them out three per column, as
+// many columns per page as fit the width. Each page is held for a few seconds, then the next
+// scrolls in quickly; a row of dashes on the last row shows the page count and current page. If label
+// is not null it is drawn in the section-label area. Call rosterTick() to animate it.
 void rosterBegin(const char *const names[], int count, const char *label);
 
-// Advances the roster scroll and redraws when it moves. Returns false if no roster has been
-// received or, when endless is false, once it has scrolled its set number of passes.
-// With endless true it keeps scrolling and returns true.
+// Advances the roster pages and redraws when they move. Returns false if no roster has been
+// received or, when endless is false, once it has been through all pages a set number of times.
+// With endless true it keeps cycling and returns true.
 bool rosterTick(bool endless);

@@ -75,18 +75,21 @@ static const TextStyle STYLE_ANNOUNCE_TASK = STYLE_LABEL;
 static const TextStyle STYLE_GROUP_TEXT = STYLE_LABEL;
 static const TextStyle STYLE_FLIGHT = {&FreeSansBold9pt7b, 1, 10, 13};
 
-// Pilot roster: names in columns of ROSTER_ROWS, scrolled right to left.
+// Pilot roster: names in columns of ROSTER_ROWS, grouped into pages that fit the region width.
+// A page is held for ROSTER_PAGE_HOLD_MS, then the next one scrolls in quickly from the right.
 // STYLE_ROSTER.x is 0; each column's x is added when drawing. Baselines are 13, 28, 43.
 static const TextStyle STYLE_ROSTER = {&FreeSansBold9pt7b, 1, 0, 13};
 static const int ROSTER_ROWS = 3;
-static const int ROSTER_ROW_PITCH = 15;            // Baseline spacing, spreads 3 rows evenly over 46 px
-static const int ROSTER_MAX = 50;                  // Matches the pilot store
-static const int ROSTER_NAME_LEN = 40;             // Matches the pilot store
-static const int ROSTER_MARGIN_X = 2;              // Left margin before the first column
-static const int ROSTER_COL_GAP = 12;              // Blank pixels between columns
-static const int ROSTER_LOOP_GAP = 40;             // Extra blank pixels before the list repeats
-static const int ROSTER_PASSES = 2;                // Full scrolls of the list before the roster ends
-static const uint32_t ROSTER_SCROLL_PX_PER_S = 40; // Scroll speed
+static const int ROSTER_ROW_PITCH = 15;               // Baseline spacing, spreads 3 rows evenly over 46 px
+static const int ROSTER_MAX = 50;                     // Matches the pilot store
+static const int ROSTER_NAME_LEN = 40;                // Matches the pilot store
+static const int ROSTER_MARGIN_X = 2;                 // Left and right margin of a page
+static const int ROSTER_COL_GAP = 12;                 // Blank pixels between columns
+static const int ROSTER_PASSES = 2;                   // Trips through all pages before a temporary roster ends
+static const uint32_t ROSTER_PAGE_HOLD_MS = 5000;     // How long each page is shown
+static const uint32_t ROSTER_PAGE_SCROLL_MS = 300;    // Duration of the scroll to the next page
+static const int ROSTER_DASH_LEN = 2;                 // Page indicator: a dash per page on the last row
+static const int ROSTER_DASH_PITCH = 4;               // Distance between dash starts
 
 // Countdown colon: two dots centred between digit pairs (the 4-digit timeStr has no colon)
 struct ClockLayout
@@ -105,6 +108,8 @@ struct Rgb
 
 static const Rgb WHITE = {15, 15, 15};
 static const Rgb ANNOUNCE_LABEL_COLOUR = {0, 15, 0}; // Announcement R and G letters; the values use the section colour
+static const Rgb ROSTER_DOT_COLOUR = {15, 15, 15};   // Roster page dashes for the other pages
+static const Rgb ROSTER_DOT_ACTIVE = {0, 15, 0};     // Roster page dash for the current page
 
 enum class LabelKind : uint8_t
 {
@@ -958,48 +963,95 @@ void drawTime(const TimeInfo &t)
 // Roster state. Names are copied because the pilot store can change while scrolling.
 static char rosterNames[ROSTER_MAX][ROSTER_NAME_LEN];
 static int rosterCount = 0;
-static int16_t rosterColX[(ROSTER_MAX + ROSTER_ROWS - 1) / ROSTER_ROWS];   // Column left edge in the strip
-static int16_t rosterColEnd[(ROSTER_MAX + ROSTER_ROWS - 1) / ROSTER_ROWS]; // Column right edge in the strip
-static int rosterPeriod = 1;                                               // Strip length in pixels; one full scroll
-static bool rosterLoaded = false;                                          // A roster has been received
+static const int ROSTER_MAX_COLS = (ROSTER_MAX + ROSTER_ROWS - 1) / ROSTER_ROWS;
+static int16_t rosterColX[ROSTER_MAX_COLS];   // Column left edge within its page
+static int16_t rosterColEnd[ROSTER_MAX_COLS]; // Column right edge within its page
+static int rosterPageFirst[ROSTER_MAX_COLS + 1]; // First column of each page; the last entry is the column count
+static int rosterPages = 1;
+static bool rosterLoaded = false; // A roster has been received
 static uint32_t rosterStartMs = 0;
-static int rosterLastShift = -1; // Shift of the frame last drawn
+static int rosterLastKey = -1; // Page and shift of the frame last drawn
 
-// Draws the strip shifted left by shift pixels (0 <= shift < rosterPeriod),
-// with a second copy following so the list wraps around seamlessly
-static void drawRosterFrame(int shift)
+// Draws one page with its left edge at baseX
+static void drawRosterPage(int page, int baseX)
+{
+  const int width = REGION_TIME.canvas.width();
+
+  for (int col = rosterPageFirst[page]; col < rosterPageFirst[page + 1]; col++)
+  {
+    int x = baseX + rosterColX[col];
+    if (x >= width || baseX + rosterColEnd[col] <= 0)
+    {
+      continue;
+    }
+    for (int row = 0; row < ROSTER_ROWS; row++)
+    {
+      int i = col * ROSTER_ROWS + row;
+      if (i >= rosterCount)
+      {
+        break;
+      }
+      drawText(REGION_TIME, STYLE_ROSTER, WHITE, rosterNames[i], x, row * ROSTER_ROW_PITCH);
+    }
+  }
+}
+
+// One 2 px dash per page along the last row, the current page in green; nothing for a single page
+static void drawRosterDots(int active)
+{
+  if (rosterPages < 2)
+  {
+    return;
+  }
+  GFXcanvas16 &cv = REGION_TIME.canvas;
+  int total = rosterPages * ROSTER_DASH_PITCH - (ROSTER_DASH_PITCH - ROSTER_DASH_LEN);
+  int x0 = (cv.width() - total) / 2;
+  for (int p = 0; p < rosterPages; p++)
+  {
+    cv.drawFastHLine(x0 + p * ROSTER_DASH_PITCH, cv.height() - 1, ROSTER_DASH_LEN, colour(p == active ? ROSTER_DOT_ACTIVE : ROSTER_DOT_COLOUR));
+  }
+}
+
+// Draws page, or page and the next one scrolling in from the right (shift pixels moved left)
+static void drawRosterFrame(int page, int shift)
 {
   GFXcanvas16 &cv = REGION_TIME.canvas;
+  const int width = cv.width();
+  const int next = (page + 1) % rosterPages;
 
   clearRegion(REGION_TIME);
   cv.setTextWrap(false); // Otherwise text past the right edge wraps to the next line
-  for (int copy = 0; copy < 2; copy++)
+  drawRosterPage(page, -shift);
+  if (shift > 0)
   {
-    int base = copy * rosterPeriod - shift;
-    for (int col = 0; col * ROSTER_ROWS < rosterCount; col++)
-    {
-      int x = base + rosterColX[col];
-      if (x >= cv.width())
-      {
-        break; // Columns are in ascending order, so the rest are off-screen too
-      }
-      if (base + rosterColEnd[col] <= 0)
-      {
-        continue;
-      }
-      for (int row = 0; row < ROSTER_ROWS; row++)
-      {
-        int i = col * ROSTER_ROWS + row;
-        if (i >= rosterCount)
-        {
-          break;
-        }
-        drawText(REGION_TIME, STYLE_ROSTER, WHITE, rosterNames[i], x, row * ROSTER_ROW_PITCH);
-      }
-    }
+    drawRosterPage(next, width - shift);
   }
   cv.setTextWrap(true);
+  drawRosterDots(shift * 2 < width ? page : next);
   flush(REGION_TIME);
+}
+
+// Shows the frame for elapsed ms since the roster started: each page is held, then scrolls to
+// the next (a single page just stays). Redraws only if the frame differs from the last one.
+static void rosterFrameAt(uint32_t elapsed, bool force)
+{
+  const int width = REGION_TIME.canvas.width();
+  const uint32_t cycle = ROSTER_PAGE_HOLD_MS + (rosterPages > 1 ? ROSTER_PAGE_SCROLL_MS : 0);
+  const uint32_t within = elapsed % cycle;
+  const int page = (int)((elapsed / cycle) % (uint32_t)rosterPages);
+  int shift = 0;
+
+  if (within >= ROSTER_PAGE_HOLD_MS)
+  {
+    shift = (int)((within - ROSTER_PAGE_HOLD_MS) * width / ROSTER_PAGE_SCROLL_MS);
+  }
+
+  int key = page * 256 + shift;
+  if (force || key != rosterLastKey)
+  {
+    rosterLastKey = key;
+    drawRosterFrame(page, shift);
+  }
 }
 
 bool rosterTick(bool endless)
@@ -1009,18 +1061,19 @@ bool rosterTick(bool endless)
     return false;
   }
 
-  uint64_t offset = (uint64_t)(millis() - rosterStartMs) * ROSTER_SCROLL_PX_PER_S / 1000;
-  if (!endless && offset >= (uint64_t)rosterPeriod * ROSTER_PASSES)
+  uint32_t elapsed = millis() - rosterStartMs;
+  if (!endless)
   {
-    return false;
+    // The trips end on the last page's hold, without scrolling on to the next
+    const uint32_t cycle = ROSTER_PAGE_HOLD_MS + (rosterPages > 1 ? ROSTER_PAGE_SCROLL_MS : 0);
+    uint32_t total = cycle * rosterPages * ROSTER_PASSES - (rosterPages > 1 ? ROSTER_PAGE_SCROLL_MS : 0);
+    if (elapsed >= total)
+    {
+      return false;
+    }
   }
 
-  int shift = (int)(offset % (uint64_t)rosterPeriod);
-  if (shift != rosterLastShift)
-  {
-    rosterLastShift = shift;
-    drawRosterFrame(shift);
-  }
+  rosterFrameAt(elapsed, false);
   return true;
 }
 
@@ -1032,8 +1085,7 @@ static void redrawRoster()
     clearAndFlush(REGION_TIME);
     return;
   }
-  rosterLastShift = (int)(((uint64_t)(millis() - rosterStartMs) * ROSTER_SCROLL_PX_PER_S / 1000) % (uint64_t)rosterPeriod);
-  drawRosterFrame(rosterLastShift);
+  rosterFrameAt(millis() - rosterStartMs, true);
 }
 
 void rosterBegin(const char *const names[], int count, const char *label)
@@ -1070,12 +1122,16 @@ void rosterBegin(const char *const names[], int count, const char *label)
     strlcpy(rosterNames[i], names[i], ROSTER_NAME_LEN);
   }
 
-  // Lay the names out in columns; each column is as wide as its widest name
+  // Lay the names out in columns; each column is as wide as its widest name. A column that
+  // would run past the right margin starts a new page.
   GFXcanvas16 &cv = REGION_TIME.canvas;
   cv.setTextWrap(false); // getTextBounds also wraps at the canvas width
   cv.setFont(STYLE_ROSTER.font);
   cv.setTextSize(STYLE_ROSTER.size);
   int x = ROSTER_MARGIN_X;
+  int columns = 0;
+  rosterPages = 1;
+  rosterPageFirst[0] = 0;
   for (int col = 0; col * ROSTER_ROWS < count; col++)
   {
     int width = 0;
@@ -1094,12 +1150,18 @@ void rosterBegin(const char *const names[], int count, const char *label)
         width = x1 + (int)w;
       }
     }
+    if (x > ROSTER_MARGIN_X && x + width > cv.width() - ROSTER_MARGIN_X)
+    {
+      rosterPageFirst[rosterPages++] = col;
+      x = ROSTER_MARGIN_X;
+    }
     rosterColX[col] = x;
     rosterColEnd[col] = x + width;
     x += width + ROSTER_COL_GAP;
+    columns = col + 1;
   }
   cv.setTextWrap(true);
-  rosterPeriod = x + ROSTER_LOOP_GAP;
+  rosterPageFirst[rosterPages] = columns;
 
   if (label != nullptr)
   {
@@ -1107,6 +1169,6 @@ void rosterBegin(const char *const names[], int count, const char *label)
   }
   rosterLoaded = true;
   rosterStartMs = millis();
-  rosterLastShift = 0;
-  drawRosterFrame(0);
+  rosterLastKey = 0;
+  drawRosterFrame(0, 0);
 }

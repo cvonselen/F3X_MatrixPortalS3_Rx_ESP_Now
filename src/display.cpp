@@ -5,6 +5,8 @@
 #include <Fonts/FreeSansBold9pt7b.h>
 #include <Fonts/FreeSansBold18pt7b.h>
 #include "../fonts/consolab32pt7b.h"
+#include "../fonts/consola8pt7b.h"
+#include "../fonts/consolab9pt7b.h"
 #include "display.h"
 
 static HUB75_I2S_CFG::i2s_pins _pins = {R1_PIN, G1_PIN, B1_PIN, R2_PIN, G2_PIN, B2_PIN, A_PIN, B_PIN, C_PIN, D_PIN, E_PIN, LAT_PIN, OE_PIN, CLK_PIN};

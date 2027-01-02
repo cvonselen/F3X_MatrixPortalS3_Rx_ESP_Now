@@ -1046,6 +1046,24 @@ void rosterBegin(const char *const names[], int count, const char *label)
   {
     count = 0;
   }
+
+  // The host repeats the prep roster during prep. If the list is unchanged, let the scroll carry
+  // on instead of restarting it from the start (which shows as a jump).
+  if (label == nullptr && rosterLoaded && count == rosterCount)
+  {
+    bool same = true;
+    for (int i = 0; i < count && same; i++)
+    {
+      char name[ROSTER_NAME_LEN];
+      strlcpy(name, names[i], sizeof(name));
+      same = strcmp(name, rosterNames[i]) == 0;
+    }
+    if (same)
+    {
+      return;
+    }
+  }
+
   rosterCount = count;
   for (int i = 0; i < count; i++)
   {

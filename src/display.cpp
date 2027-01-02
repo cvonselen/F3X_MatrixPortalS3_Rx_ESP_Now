@@ -70,9 +70,6 @@ static const TextStyle STYLE_ANNOUNCE_TASK = {&FreeSansBold9pt7b, 1, 1, 12}; // 
 static const TextStyle STYLE_GROUP_TEXT = {&FreeSansBold9pt7b, 1, 1, 12};
 static const TextStyle STYLE_FLIGHT = {&FreeSansBold9pt7b, 1, 10, 13};
 
-// Prep: the small countdown and the "Prep" label alternate in REGION_TYPE
-static const int PREP_TIMER_SECS = 10; // Seconds of countdown ...
-static const int PREP_LABEL_SECS = 2;  // ... then seconds of the label, repeating
 // Pilot roster: names in columns of ROSTER_ROWS, scrolled right to left.
 // STYLE_ROSTER.x is 0; each column's x is added when drawing. Baselines are 13, 28, 43.
 static const TextStyle STYLE_ROSTER = {&FreeSansBold9pt7b, 1, 0, 13};
@@ -473,24 +470,127 @@ void announceTick()
 
 static void redrawRoster(); // Defined with the roster code below
 
-// Prep: countdown for PREP_TIMER_SECS, then the label for PREP_LABEL_SECS, repeating.
-// The phase comes from the countdown itself, so it changes with the displayed seconds.
-static void drawPrepLabel(const TimeInfo &t, const SectionStyle &style)
+// Prep: the label and the small countdown swap with a vertical scroll (the old content moves up
+// and out while the new content rises in from below). The two images are kept in off-screen
+// canvases and composed row by row into REGION_TYPE while the transition runs.
+// The alternation follows the round/group and task-name cycle of REGION_GROUP: the countdown
+// is shown while round/group is (the longer period), the label while the task name is.
+static const uint32_t PREP_SCROLL_MS = 300; // Duration of one transition (= GROUP_SCROLL_MS)
+static GFXcanvas16 prepFrom(56, 17);        // Same size as REGION_TYPE
+static GFXcanvas16 prepTo(56, 17);
+static int8_t prepPhase = -1;               // -1 unknown, 0 countdown showing, 1 label showing
+static bool prepAnimating = false;
+static uint32_t prepStartMs = 0;
+static int prepLastOffset = -1;
+static char prepTimeStr[5];                 // Countdown digits last drawn
+static const SectionStyle *prepStyle = nullptr;
+
+static bool groupShowsTask(); // Defined with the round/group alternation below
+static void renderPrep();
+
+static void copyCanvas(GFXcanvas16 &dst, GFXcanvas16 &src)
+{
+  memcpy(dst.getBuffer(), src.getBuffer(), (size_t)src.width() * src.height() * sizeof(uint16_t));
+}
+
+// Shows the transition with the old image moved up by offset rows (0 = old only, height = new only)
+static void drawPrepTransitionFrame(int offset)
+{
+  const int w = REGION_TYPE.canvas.width();
+  const int h = REGION_TYPE.canvas.height();
+  uint16_t *dst = REGION_TYPE.canvas.getBuffer();
+  const uint16_t *from = prepFrom.getBuffer();
+  const uint16_t *to = prepTo.getBuffer();
+
+  for (int y = 0; y < h; y++)
+  {
+    int sy = y + offset;
+    const uint16_t *src = sy < h ? from + sy * w : to + (sy - h) * w;
+    memcpy(dst + y * w, src, (size_t)w * sizeof(uint16_t));
+  }
+  flush(REGION_TYPE);
+}
+
+void prepLabelTick()
+{
+  // Switch between countdown and label when the round/group line switches to/from the task name
+  if (!prepAnimating && prepPhase != -1 && prepStyle != nullptr && (groupShowsTask() ? 1 : 0) != prepPhase)
+  {
+    renderPrep();
+  }
+
+  if (!prepAnimating)
+  {
+    return;
+  }
+
+  uint32_t elapsed = millis() - prepStartMs;
+  if (elapsed >= PREP_SCROLL_MS)
+  {
+    prepAnimating = false;
+    copyCanvas(REGION_TYPE.canvas, prepTo);
+    flush(REGION_TYPE);
+    return;
+  }
+  int offset = (int)(elapsed * REGION_TYPE.canvas.height() / PREP_SCROLL_MS);
+  if (offset != prepLastOffset)
+  {
+    prepLastOffset = offset;
+    drawPrepTransitionFrame(offset);
+  }
+}
+
+// Prep: draws the countdown or the label, whichever the round/group cycle calls for now
+static void renderPrep()
 {
   char text[8];
-  int total = ((t.timeStr[0] - '0') * 10 + (t.timeStr[1] - '0')) * 60 + (t.timeStr[2] - '0') * 10 + (t.timeStr[3] - '0');
+  const SectionStyle &style = *prepStyle;
+  int8_t phase = groupShowsTask() ? 1 : 0;
+  bool transition = prepPhase != -1 && prepPhase != phase;
 
-  if (total % (PREP_TIMER_SECS + PREP_LABEL_SECS) < PREP_LABEL_SECS)
+  // What is on screen now becomes the outgoing image (the finished image if one is mid-scroll)
+  if (transition)
   {
-    drawLabel(style.label, style.labelColour);
+    copyCanvas(prepFrom, prepAnimating ? prepTo : REGION_TYPE.canvas);
+  }
+
+  clearRegion(REGION_TYPE);
+  if (phase == 1)
+  {
+    drawText(REGION_TYPE, STYLE_LABEL, style.labelColour, style.label);
   }
   else
   {
-    snprintf(text, sizeof(text), "%.2s:%.2s", t.timeStr, t.timeStr + 2);
-    clearRegion(REGION_TYPE);
+    snprintf(text, sizeof(text), "%.2s:%.2s", prepTimeStr, prepTimeStr + 2);
     drawSteadyTextCentered(REGION_TYPE, STYLE_LABEL, style.bodyColour, text);
+  }
+  prepPhase = phase;
+
+  if (transition)
+  {
+    copyCanvas(prepTo, REGION_TYPE.canvas);
+    prepAnimating = true;
+    prepStartMs = millis();
+    prepLastOffset = 0;
+    drawPrepTransitionFrame(0);
+  }
+  else if (prepAnimating)
+  {
+    // The seconds changed mid-transition: update the incoming image, the tick redraws the frame
+    copyCanvas(prepTo, REGION_TYPE.canvas);
+    prepLastOffset = -1;
+  }
+  else
+  {
     flush(REGION_TYPE);
   }
+}
+
+static void drawPrepLabel(const TimeInfo &t, const SectionStyle &style)
+{
+  strlcpy(prepTimeStr, t.timeStr, sizeof(prepTimeStr));
+  prepStyle = &style;
+  renderPrep();
 }
 
 // Section label at (0,0) and time block at (0,18)
@@ -508,6 +608,8 @@ static void drawSection(const TimeInfo &t)
   }
   else
   {
+    prepPhase = -1; // Leaving prep: the next prep starts without a transition
+    prepAnimating = false;
     switch (style->labelKind)
     {
     case LabelKind::Text:
@@ -666,6 +768,19 @@ void groupTaskTick()
     }
     drawGroupFrame(*from, *to, offset);
   }
+}
+
+// True while the round/group cycle is on the task name, including the scrolls that start and
+// end it (the Prep label follows this)
+static bool groupShowsTask()
+{
+  if (!groupActive)
+  {
+    return false;
+  }
+  const uint32_t period = GROUP_ROUNDGROUP_MS + 2 * GROUP_SCROLL_MS + groupTaskMs;
+  const uint32_t e = (millis() - groupStartMs) % period;
+  return e >= GROUP_ROUNDGROUP_MS && e < GROUP_ROUNDGROUP_MS + GROUP_SCROLL_MS + groupTaskMs;
 }
 
 // Starts alternating between line1 and task, or keeps going if they are unchanged

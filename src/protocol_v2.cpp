@@ -339,6 +339,7 @@ void protocolTick()
   // In prep the roster scrolls continuously, independently of the once-a-second redraw
   if (prep)
   {
+    prepLabelTick();
     rosterTick(true);
   }
 }

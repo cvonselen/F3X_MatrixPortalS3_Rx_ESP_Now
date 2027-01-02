@@ -44,6 +44,10 @@ void groupTaskTick();
 // Advances the scrolling task name of the Announcement section; does nothing in other sections
 void announceTick();
 
+// Advances the vertical scroll between the Prep label and the small countdown; does nothing
+// when no transition is running
+void prepLabelTick();
+
 // Starts the pilot roster: stores the names (copied), lays them out three per column and
 // starts scrolling right to left. If label is not null it is drawn in the section-label
 // area. Call rosterTick() to animate it.
